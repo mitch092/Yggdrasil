@@ -8,7 +8,7 @@
 	</PropertyGroup>
 
 	<ItemGroup>
-	  <Folder Include="Data\" />
+		<EmbeddedResource Include="Data\**" />
 	</ItemGroup>
 
 </Project>
