@@ -8,14 +8,16 @@ namespace Tests
         [TestMethod]
         public void TestDeserializeMonsterLocations()
         {
-            Assert.HasCount(213, MonsterLocationsUtils.MonsterLocations);
+            Assert.HasCount(213, MonsterLocationsUtils.GetMonsterLocations());
         }
 
         [TestMethod]
         public void TestDeserializeSyntheses()
         {
-            Assert.HasCount(714, SynthesesUtils.Syntheses);
-            Assert.AreEqual(714, SynthesesUtils.BinarySyntheses.Count + SynthesesUtils.QuadSyntheses.Count);
+            var syntheses = SynthesesUtils.GetSyntheses();
+            Assert.HasCount(714, syntheses);
+            (var binary, var quad) = syntheses.GetSplitSynths();
+            Assert.AreEqual(714, binary.Count + quad.Count);
         }
     }
 }
