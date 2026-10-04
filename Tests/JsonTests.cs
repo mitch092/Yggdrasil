@@ -19,5 +19,11 @@ namespace Tests
             (var binary, var quad) = syntheses.SplitSynths();
             Assert.AreEqual(714, binary.Count + quad.Count);
         }
+
+        [TestMethod]
+        public void TestDeserializeFamilies()
+        {
+            Assert.HasCount(8, FamilyUtils.GetFamilies());
+        }
     }
 }
