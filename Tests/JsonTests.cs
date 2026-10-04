@@ -16,7 +16,7 @@ namespace Tests
         {
             var syntheses = SynthesesUtils.GetSyntheses();
             Assert.HasCount(714, syntheses);
-            (var binary, var quad) = syntheses.GetSplitSynths();
+            (var binary, var quad) = syntheses.SplitSynths();
             Assert.AreEqual(714, binary.Count + quad.Count);
         }
     }

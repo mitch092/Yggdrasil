@@ -25,9 +25,9 @@ namespace Yggdrasil.Json
             .Select(x => new QuadSynth(x.Result, x.GrandParent1A!, x.GrandParent1B!, x.GrandParent2A!, x.GrandParent2B!))
             .ToList();
 
-        public static (List<BinarySynth> BinarySynths, List<QuadSynth> QuadSynths) GetSplitSynths(this List<Synthesis> syntheses) =>
+        public static (List<BinarySynth> BinarySynths, List<QuadSynth> QuadSynths) SplitSynths(this List<Synthesis> syntheses) =>
             (syntheses.GetBinarySynths(), syntheses.GetQuadSynths());
 
-        public static (List<BinarySynth> BinarySynths, List<QuadSynth> QuadSynths) GetSplitSynths() => GetSplitSynths(GetSyntheses());
+        public static (List<BinarySynth> BinarySynths, List<QuadSynth> QuadSynths) GetSplitSynths() => GetSyntheses().SplitSynths();
     }
 }
