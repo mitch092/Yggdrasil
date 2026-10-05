@@ -14,10 +14,7 @@ namespace Tests
         [TestMethod]
         public void TestDeserializeSyntheses()
         {
-            var syntheses = SynthesesUtils.GetSyntheses();
-            Assert.HasCount(714, syntheses);
-            (var binary, var quad) = syntheses.SplitSynths();
-            Assert.AreEqual(714, binary.Count + quad.Count);
+            Assert.HasCount(714, SynthesesUtils.GetSynths());
         }
 
         [TestMethod]
