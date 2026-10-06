@@ -7,8 +7,52 @@ namespace Yggdrasil.Main
         public sealed record Monster(int ID, string Name, FamilyType Family, RankType Rank);
 
         public abstract record Ingredients;
-        public sealed record Parents(Monster A, Monster B);
-        public sealed record Grandparents(Monster A, Monster B, Monster C, Monster D);
+        public sealed record Parents
+        {
+            public Monster A { get; }
+            public Monster B { get; }
+
+            public Parents(Monster a, Monster b)
+            {
+                (A, B) = a.ID < b.ID ? (a, b) : (b, a);
+            }
+        }
+        public sealed record Grandparents
+        {
+            public Monster A { get; }
+            public Monster B { get; }
+            public Monster C { get; }
+            public Monster D { get; }
+
+            public Grandparents(Monster a, Monster b, Monster c, Monster d)
+            {
+                if (a.ID > b.ID) 
+                {
+                    (a, b) = (b, a);
+                }
+                if (c.ID > d.ID) 
+                {
+                    (c, d) = (d, c);
+                }
+                if (a.ID > c.ID) 
+                {
+                    (a, c) = (c, a);
+                }
+                if (b.ID > d.ID) 
+                {
+                    (b, d) = (d, b);
+                }
+                if (b.ID > c.ID) 
+                {
+                    (b, c) = (c, b);
+                }
+
+                A = a;
+                B = b;
+                C = c;
+                D = d;
+            }
+        }
 
         public sealed record Fusion(Ingredients Ingredients, Monster Result);
 
