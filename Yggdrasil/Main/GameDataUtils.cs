@@ -14,7 +14,7 @@ namespace Yggdrasil.Main
         public sealed record Monster(int ID, string Name, FamilyType Family, RankType Rank);
 
         public abstract record Ingredients;
-        public sealed record Parents
+        public sealed record Parents : Ingredients
         {
             public Monster A { get; }
             public Monster B { get; }
@@ -24,7 +24,7 @@ namespace Yggdrasil.Main
                 (A, B) = a.ID < b.ID ? (a, b) : (b, a);
             }
         }
-        public sealed record Grandparents
+        public sealed record Grandparents : Ingredients
         {
             public Monster A { get; }
             public Monster B { get; }
@@ -33,23 +33,23 @@ namespace Yggdrasil.Main
 
             public Grandparents(Monster a, Monster b, Monster c, Monster d)
             {
-                if (a.ID > b.ID) 
+                if (a.ID > b.ID)
                 {
                     (a, b) = (b, a);
                 }
-                if (c.ID > d.ID) 
+                if (c.ID > d.ID)
                 {
                     (c, d) = (d, c);
                 }
-                if (a.ID > c.ID) 
+                if (a.ID > c.ID)
                 {
                     (a, c) = (c, a);
                 }
-                if (b.ID > d.ID) 
+                if (b.ID > d.ID)
                 {
                     (b, d) = (d, b);
                 }
-                if (b.ID > c.ID) 
+                if (b.ID > c.ID)
                 {
                     (b, c) = (c, b);
                 }
@@ -89,21 +89,54 @@ namespace Yggdrasil.Main
             // Given the LocationProgress ID, returns all Monsters that can be scouted at that point in the game.
             FrozenSet<Monster>[] ScoutableMonsters);
 
-        public static Monster[] CreateMonsters(this IEnumerable<MonsterJson> monstersJson) => 
+        public static Monster[] CreateMonsters(this IEnumerable<MonsterJson> monstersJson) =>
             monstersJson
             .Where(monster => monster.Number != null)
             .Select(monster => new Monster(monster.Number!.Value - 1, monster.Name, (FamilyType)monster.FamilyId, (RankType)monster.RankId))
             .OrderBy(monster => monster.ID)
             .ToArray();
 
+        public static bool TryGetFusion(this GrandparentFusionJson quadSynth, IReadOnlyDictionary<string, Monster> monstersByName, out Fusion? fusion)
+        {
+            if (monstersByName.TryGetValue(quadSynth.Parent1, out Monster? parent1) && parent1 != null &&
+                monstersByName.TryGetValue(quadSynth.Parent2, out Monster? parent2) && parent2 != null &&
+                monstersByName.TryGetValue(quadSynth.Parent3, out Monster? parent3) && parent3 != null &&
+                monstersByName.TryGetValue(quadSynth.Parent4, out Monster? parent4) && parent4 != null &&
+                monstersByName.TryGetValue(quadSynth.Result, out Monster? result) && result != null)
+            {
+                Grandparents grandparents = new(parent1, parent2, parent3, parent4);
+                fusion = new(grandparents, result);
+                return true;
+            }
+            fusion = null;
+            return false;
+        }
+
+        public static IEnumerable<Fusion> CreateAllFusions(this IEnumerable<FusionJson> syntheses, IReadOnlyDictionary<string, Monster> monstersByName)
+        {
+            foreach (FusionJson synth in syntheses)
+            {
+                if (synth is ParentFusionJson binarySynth)
+                {
+
+                }
+                else if (synth is GrandparentFusionJson quadSynth &&
+                    quadSynth.TryGetFusion(monstersByName, out Fusion? grandparentFusion) &&
+                    grandparentFusion != null)
+                {
+                    yield return grandparentFusion;
+                }
+            }
+        }
+
         public static GameData CreateGameData(
             IEnumerable<MonsterLocationJson> monsterLocationsJson,
-            IEnumerable<SynthesisJson> synthesesJson,
+            IEnumerable<FusionJson> synthesesJson,
             IEnumerable<MonsterJson> monstersJson,
-            IEnumerable<LocationProgression> locationProgressionsJson) 
+            IEnumerable<LocationProgression> locationProgressionsJson)
         {
-            Monster[] monsters = monstersJson.CreateMonsters();
-
+            Monster[] monstersById = monstersJson.CreateMonsters();
+            FrozenDictionary<string, Monster> monstersByName = monstersById.ToFrozenDictionary(monster => monster.Name);
 
 
 
