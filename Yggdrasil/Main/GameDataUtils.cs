@@ -61,7 +61,7 @@ namespace Yggdrasil.Main
             }
         }
 
-        public sealed record Fusion(Ingredients Ingredients, Monster Result);
+        public sealed record Synthesis(Ingredients Ingredients, Monster Result);
 
         public sealed record GameData(
             // Array of size 526.
@@ -72,18 +72,18 @@ namespace Yggdrasil.Main
             FrozenDictionary<string, Monster> MonstersByName,
 
             // Array of size 526.
-            // Given the Monster's ID, find all fusions that produce Monster.
+            // Given the Monster's ID, find all syntheses that produce Monster.
             // i.e. King Slime => ((Behemoth Slime, Behemoth Slime), King Slime)
-            FrozenSet<Fusion>[] FusionsByResult,
+            FrozenSet<Synthesis>[] SynthsByResult,
 
             // Array of size 526.
-            // Given the Monster's ID, find all fusions that consume Monster.
+            // Given the Monster's ID, find all syntheses that consume Monster.
             // i.e. Behemoth Slime => ((Behemoth Slime, Behemoth Slime), King Slime)
-            FrozenSet<Fusion>[] FusionsByParent,
+            FrozenSet<Synthesis>[] SynthsByParent,
 
             // Array of size 526.
-            // Given the Monster's ID, returns every Monster that is part of its entire, concrete fusion graph (aka, all of its possible ancestors).
-            FrozenSet<Fusion>[] RelevantMonsters,
+            // Given the Monster's ID, returns every Monster that is part of its entire, concrete synthesis graph (aka, all of its possible ancestors).
+            FrozenSet<Synthesis>[] RelevantMonsters,
 
             // Array of size 35.
             // Given the LocationProgress ID, returns all Monsters that can be scouted at that point in the game.
@@ -96,51 +96,60 @@ namespace Yggdrasil.Main
             .OrderBy(monster => monster.ID)
             .ToArray();
 
-        public static bool TryGetFusion(this GrandparentFusionJson quadSynth, IReadOnlyDictionary<string, Monster> monstersByName, out Fusion? fusion)
+        public static Synthesis? GetGrandparentSynthesis(this GrandparentSynthesisJson quadSynth, IReadOnlyDictionary<string, Monster> monstersByName)
         {
-            if (monstersByName.TryGetValue(quadSynth.Parent1, out Monster? parent1) && parent1 != null &&
-                monstersByName.TryGetValue(quadSynth.Parent2, out Monster? parent2) && parent2 != null &&
-                monstersByName.TryGetValue(quadSynth.Parent3, out Monster? parent3) && parent3 != null &&
-                monstersByName.TryGetValue(quadSynth.Parent4, out Monster? parent4) && parent4 != null &&
-                monstersByName.TryGetValue(quadSynth.Result, out Monster? result) && result != null)
+            if (monstersByName.GetValueOrDefault(quadSynth.Parent1) is Monster parent1 &&
+                monstersByName.GetValueOrDefault(quadSynth.Parent2) is Monster parent2 &&
+                monstersByName.GetValueOrDefault(quadSynth.Parent3) is Monster parent3 &&
+                monstersByName.GetValueOrDefault(quadSynth.Parent4) is Monster parent4 &&
+                monstersByName.GetValueOrDefault(quadSynth.Result) is Monster result)
             {
                 Grandparents grandparents = new(parent1, parent2, parent3, parent4);
-                fusion = new(grandparents, result);
-                return true;
+                return new(grandparents, result);
             }
-            fusion = null;
-            return false;
+            return default;
         }
 
-        public static IEnumerable<Fusion> GetAllParentFusions(this ParentFusionJson parentFusionJson, IReadOnlyDictionary<string, Monster> monstersByName) 
+        public static Synthesis? GetParentSynthesis(this ParentSynthesisJson parentSynth, IReadOnlyDictionary<string, Monster> monstersByName)
+        {
+            if (monstersByName.GetValueOrDefault(parentSynth.Parent1) is Monster parent1 &&
+                monstersByName.GetValueOrDefault(parentSynth.Parent2) is Monster parent2 &&
+                monstersByName.GetValueOrDefault(parentSynth.Result) is Monster result)
+            {
+                Parents parents = new(parent1, parent2);
+                return new(parents, result);
+            }
+            return default;
+        }
+
+
+        public static IEnumerable<Synthesis> GetAllParentSyntheses(this ParentSynthesisJson parentFusionJson, IReadOnlyDictionary<string, Monster> monstersByName)
         {
             throw new NotImplementedException();
         }
 
-        public static IEnumerable<Fusion> CreateAllFusions(this IEnumerable<FusionJson> syntheses, IReadOnlyDictionary<string, Monster> monstersByName)
+        public static IEnumerable<Synthesis> CreateAllSyntheses(this IEnumerable<SynthesisJson> syntheses, IReadOnlyDictionary<string, Monster> monstersByName)
         {
-            foreach (FusionJson synth in syntheses)
+            foreach (SynthesisJson synth in syntheses)
             {
-                if (synth is ParentFusionJson binarySynth)
+                if (synth is ParentSynthesisJson parentSynth)
                 {
-                    IEnumerable<Fusion> parentFusions = binarySynth.GetAllParentFusions(monstersByName);
-                    foreach (Fusion parentFusion in parentFusions) 
+                    foreach (Synthesis parentFusion in parentSynth.GetAllParentSyntheses(monstersByName))
                     {
                         yield return parentFusion;
                     }
                 }
-                else if (synth is GrandparentFusionJson quadSynth &&
-                    quadSynth.TryGetFusion(monstersByName, out Fusion? grandparentFusion) &&
-                    grandparentFusion != null)
+                else if (synth is GrandparentSynthesisJson quadSynth &&
+                    quadSynth.GetGrandparentSynthesis(monstersByName) is Synthesis grandparentSynthesis)
                 {
-                    yield return grandparentFusion;
+                    yield return grandparentSynthesis;
                 }
             }
         }
 
         public static GameData CreateGameData(
             IEnumerable<MonsterLocationJson> monsterLocationsJson,
-            IEnumerable<FusionJson> synthesesJson,
+            IEnumerable<SynthesisJson> synthesesJson,
             IEnumerable<MonsterJson> monstersJson,
             IEnumerable<LocationProgression> locationProgressionsJson)
         {
