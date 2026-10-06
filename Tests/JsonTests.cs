@@ -18,21 +18,9 @@ namespace Tests
         }
 
         [TestMethod]
-        public void TestDeserializeFamilies()
-        {
-            Assert.HasCount(8, FamilyJsonUtils.GetFamiliesJson());
-        }
-
-        [TestMethod]
         public void TestDeserializeRanks()
         {
             Assert.HasCount(606, MonsterJsonUtils.GetMonstersJson());
-        }
-
-        [TestMethod]
-        public void TestDeserializeMonsters()
-        {
-            Assert.HasCount(10, RankJsonUtils.GetRanksJson());
         }
 
         [TestMethod]

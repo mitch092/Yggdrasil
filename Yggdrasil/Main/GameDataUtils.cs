@@ -1,4 +1,10 @@
-﻿using System.Collections.Frozen;
+﻿using System;
+using System.Collections.Frozen;
+using System.Collections.Generic;
+using static Yggdrasil.Json.LocationProgressionJsonUtils;
+using static Yggdrasil.Json.MonsterJsonUtils;
+using static Yggdrasil.Json.MonsterLocationsJsonUtils;
+using static Yggdrasil.Json.SynthesesJsonUtils;
 
 namespace Yggdrasil.Main
 {
@@ -81,5 +87,19 @@ namespace Yggdrasil.Main
             // Array of size 35.
             // Given the LocationProgress ID, returns all Monsters that can be scouted at that point in the game.
             FrozenSet<Monster>[] ScoutableMonsters);
+
+        public static GameData CreateGameData(
+            IEnumerable<MonsterLocationJson> monsterLocationsJson,
+            IEnumerable<SynthesisJson> synthesesJson,
+            IEnumerable<MonsterJson> monstersJson,
+            IEnumerable<LocationProgression> locationProgressionsJson) 
+        {
+
+
+
+
+
+            throw new NotImplementedException();
+        }
     }
 }
