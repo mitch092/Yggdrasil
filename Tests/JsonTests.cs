@@ -22,5 +22,11 @@ namespace Tests
         {
             Assert.HasCount(8, FamilyJsonUtils.GetFamiliesJson());
         }
+
+        [TestMethod]
+        public void TestDeserializeMonsters()
+        {
+            Assert.HasCount(606, MonsterJsonUtils.GetMonstersJson());
+        }
     }
 }
