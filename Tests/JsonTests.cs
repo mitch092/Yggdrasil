@@ -8,19 +8,19 @@ namespace Tests
         [TestMethod]
         public void TestDeserializeMonsterLocations()
         {
-            Assert.HasCount(213, MonsterLocationsUtils.GetMonsterLocations());
+            Assert.HasCount(213, MonsterLocationsJsonUtils.GetMonsterLocationsJson());
         }
 
         [TestMethod]
         public void TestDeserializeSyntheses()
         {
-            Assert.HasCount(714, SynthesesUtils.GetSynths());
+            Assert.HasCount(714, SynthesesJsonUtils.GetSynths());
         }
 
         [TestMethod]
         public void TestDeserializeFamilies()
         {
-            Assert.HasCount(8, FamilyUtils.GetFamilies());
+            Assert.HasCount(8, FamilyJsonUtils.GetFamiliesJson());
         }
     }
 }
