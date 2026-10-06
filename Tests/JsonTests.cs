@@ -24,9 +24,21 @@ namespace Tests
         }
 
         [TestMethod]
-        public void TestDeserializeMonsters()
+        public void TestDeserializeRanks()
         {
             Assert.HasCount(606, MonsterJsonUtils.GetMonstersJson());
+        }
+
+        [TestMethod]
+        public void TestDeserializeMonsters()
+        {
+            Assert.HasCount(10, RankJsonUtils.GetRanksJson());
+        }
+
+        [TestMethod]
+        public void TestDeserializeLocationProgression()
+        {
+            Assert.HasCount(35, LocationProgressionJsonUtils.GetLocationProgressionsJson());
         }
     }
 }
