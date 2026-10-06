@@ -1,9 +1,10 @@
 ﻿using Yggdrasil.Json;
+using Yggdrasil.Main;
 
 namespace Tests
 {
     [TestClass]
-    public sealed class JsonTests
+    public sealed class Tests
     {
         [TestMethod]
         public void TestDeserializeMonsterLocations()
@@ -27,6 +28,12 @@ namespace Tests
         public void TestDeserializeLocationProgression()
         {
             Assert.HasCount(35, LocationProgressionJsonUtils.GetLocationProgressionsJson());
+        }
+
+        [TestMethod]
+        public void TestCreateMonsters()
+        {
+            Assert.HasCount(526, MonsterJsonUtils.GetMonstersJson().CreateMonsters());
         }
     }
 }
