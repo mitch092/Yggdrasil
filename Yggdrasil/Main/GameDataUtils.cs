@@ -112,13 +112,22 @@ namespace Yggdrasil.Main
             return false;
         }
 
+        public static IEnumerable<Fusion> GetAllParentFusions(this ParentFusionJson parentFusionJson, IReadOnlyDictionary<string, Monster> monstersByName) 
+        {
+            throw new NotImplementedException();
+        }
+
         public static IEnumerable<Fusion> CreateAllFusions(this IEnumerable<FusionJson> syntheses, IReadOnlyDictionary<string, Monster> monstersByName)
         {
             foreach (FusionJson synth in syntheses)
             {
                 if (synth is ParentFusionJson binarySynth)
                 {
-
+                    IEnumerable<Fusion> parentFusions = binarySynth.GetAllParentFusions(monstersByName);
+                    foreach (Fusion parentFusion in parentFusions) 
+                    {
+                        yield return parentFusion;
+                    }
                 }
                 else if (synth is GrandparentFusionJson quadSynth &&
                     quadSynth.TryGetFusion(monstersByName, out Fusion? grandparentFusion) &&
