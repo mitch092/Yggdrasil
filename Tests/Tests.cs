@@ -1,6 +1,8 @@
-﻿using System.Text.RegularExpressions;
+﻿using System.Collections.Frozen;
+using System.Text.RegularExpressions;
 using Yggdrasil.Json;
 using Yggdrasil.Main;
+using static Yggdrasil.Json.MonsterJsonUtils;
 using static Yggdrasil.Json.SynthesesJsonUtils;
 using static Yggdrasil.Main.GameDataUtils;
 
@@ -78,6 +80,15 @@ namespace Tests
             }
 
             Assert.AreEqual(539, count);
+        }
+
+        [TestMethod]
+        public void TestGetAllSynths()
+        {
+            Monster[] monstersById = MonsterJsonUtils.GetMonstersJson().CreateMonsters();
+            FrozenDictionary<string, Monster> monstersByName = monstersById.ToFrozenDictionary(monster => monster.Name);
+            FrozenSet<Synthesis>[] synthsByResult = SynthesesJsonUtils.GetSynths().CreateAllSyntheses(monstersByName).GetSynthsByResult(monstersById.Length);
+            Assert.IsNotEmpty(synthsByResult);
         }
     }
 }

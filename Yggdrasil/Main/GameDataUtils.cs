@@ -94,13 +94,13 @@ namespace Yggdrasil.Main
         {
             foreach (var monsterJson in monstersJson)
             {
-                if (monsterJson.Number is int monsterId) 
+                if (monsterJson.Number is int monsterId)
                 {
                     FamilyType family = (FamilyType)monsterJson.FamilyId;
-                    if (Enum.IsDefined(family)) 
+                    if (Enum.IsDefined(family))
                     {
                         RankType rank = (RankType)monsterJson.RankId;
-                        if (Enum.IsDefined(rank)) 
+                        if (Enum.IsDefined(rank))
                         {
                             yield return new(monsterId - 1, monsterJson.Name, family, rank);
                         }
@@ -134,21 +134,44 @@ namespace Yggdrasil.Main
         [GeneratedRegex(@"\A\s*(\S+)\s+Family\s*\((\S+)\)\s*\z")]
         public static partial Regex FamilyRankRegex();
 
-        public static (FamilyType Family, RankType Rank)? GetFamilyRank(string synthesis) 
+        public static (FamilyType Family, RankType Rank)? GetFamilyRank(string synthesis)
         {
             Match match = FamilyRankRegex().Match(synthesis);
-            if (match.Success && 
+            if (match.Success &&
                 Enum.TryParse(match.Groups[1].Value, out FamilyType family) &&
-                Enum.TryParse(match.Groups[2].Value, out RankType rank)) 
+                Enum.TryParse(match.Groups[2].Value, out RankType rank))
             {
                 return (family, rank);
             }
             return default;
         }
 
+        public static IEnumerable<Monster> GetMatches(this IEnumerable<Monster> allMonsters, FamilyType family, RankType rank) =>
+            allMonsters.Where(monster => family == monster.Family && (rank == RankType.Any || rank == monster.Rank));
+
+        public static IEnumerable<Parents> GetMatches(this IEnumerable<Monster> allMonsters, FamilyType family1, FamilyType family2, RankType rank) 
+        {
+            foreach (Monster monster1 in allMonsters) 
+            {
+                if (monster1.Family == family1) 
+                {
+                    foreach (Monster monster2 in allMonsters) 
+                    {
+                        if (monster2.Family == family2) 
+                        {
+                            if (monster1.Rank == rank || monster2.Rank == rank) 
+                            {
+                                yield return new Parents(monster1, monster2);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         public static IEnumerable<Synthesis> GetAllParentSyntheses(this ParentSynthesisJson parentFusionJson, IReadOnlyDictionary<string, Monster> monstersByName)
         {
-            if (monstersByName.GetValueOrDefault(parentFusionJson.Result) is Monster result) 
+            if (monstersByName.GetValueOrDefault(parentFusionJson.Result) is Monster result)
             {
                 if (monstersByName.GetValueOrDefault(parentFusionJson.Parent1) is Monster parent1)
                 {
@@ -156,20 +179,29 @@ namespace Yggdrasil.Main
                     {
                         yield return new Synthesis(new Parents(parent1, parent2), result);
                     }
-                    else if (true) 
+                    else if (GetFamilyRank(parentFusionJson.Parent2) is (FamilyType family, RankType rank))
                     {
-                        //  \b(\w+)\s+Family\s+\((\w+)\)\b
+                        foreach (Monster familyRankMatch in monstersByName.Values.GetMatches(family, rank))
+                        {
+                            yield return new Synthesis(new Parents(parent1, familyRankMatch), result);
+                        }
                     }
                 }
-                else if (true) 
+                else if (GetFamilyRank(parentFusionJson.Parent1) is (FamilyType family, RankType rank))
                 {
                     if (monstersByName.GetValueOrDefault(parentFusionJson.Parent2) is Monster parent2)
                     {
-
+                        foreach (Monster familyRankMatch in monstersByName.Values.GetMatches(family, rank))
+                        {
+                            yield return new Synthesis(new Parents(parent2, familyRankMatch), result);
+                        }
                     }
-                    else if (true)
+                    else if (GetFamilyRank(parentFusionJson.Parent2) is (FamilyType family2, RankType _))
                     {
-
+                        foreach (Parents parents in monstersByName.Values.GetMatches(family, family2, rank))
+                        {
+                            yield return new Synthesis(parents, result);
+                        }
                     }
                 }
             }
@@ -194,6 +226,16 @@ namespace Yggdrasil.Main
             }
         }
 
+        public static FrozenSet<Synthesis>[] GetSynthsByResult(this IEnumerable<Synthesis> synths, int monsterCount) 
+        {
+            HashSet<Synthesis>[] synthSets = Enumerable.Repeat(new HashSet<Synthesis>(), monsterCount).ToArray();
+            foreach (Synthesis synth in synths) 
+            {
+                synthSets[synth.Result.ID].Add(synth);
+            }
+            return synthSets.Select(x => x.ToFrozenSet()).ToArray();
+        }
+
         public static GameData CreateGameData(
             IEnumerable<MonsterLocationJson> monsterLocationsJson,
             IEnumerable<SynthesisJson> synthesesJson,
@@ -202,7 +244,7 @@ namespace Yggdrasil.Main
         {
             Monster[] monstersById = monstersJson.CreateMonsters();
             FrozenDictionary<string, Monster> monstersByName = monstersById.ToFrozenDictionary(monster => monster.Name);
-
+            FrozenSet<Synthesis>[] synthsByResult = synthesesJson.CreateAllSyntheses(monstersByName).GetSynthsByResult(monstersById.Length);
 
 
             throw new NotImplementedException();
