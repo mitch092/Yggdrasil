@@ -237,15 +237,15 @@ namespace Yggdrasil.Main
             return sets;
         }
 
+        public static bool AddSynth(this HashSet<Synthesis>[] synthSets, Monster key, Synthesis value) =>
+            synthSets.InBounds(key.ID) && synthSets[key.ID] != null && synthSets[key.ID].Add(value);
+
         public static HashSet<Synthesis>[] GetSynthsByResult(this IEnumerable<Synthesis> synths, int monsterCount)
         {
             HashSet<Synthesis>[] synthSets = CreateEmptySets<Synthesis>(monsterCount);
             foreach (Synthesis synth in synths)
             {
-                if (synthSets.InBounds(synth.Result.ID))
-                {
-                    synthSets[synth.Result.ID].Add(synth);
-                }
+                synthSets.AddSynth(synth.Result, synth);
             }
             return synthSets;
         }
@@ -257,33 +257,15 @@ namespace Yggdrasil.Main
             {
                 if (synth.Ingredients is Parents parents)
                 {
-                    if (synthSets.InBounds(parents.Parent1.ID))
-                    {
-                        synthSets[parents.Parent1.ID].Add(synth);
-                    }
-                    if (synthSets.InBounds(parents.Parent2.ID))
-                    {
-                        synthSets[parents.Parent2.ID].Add(synth);
-                    }
+                    synthSets.AddSynth(parents.Parent1, synth);
+                    synthSets.AddSynth(parents.Parent2, synth);
                 }
                 else if (synth.Ingredients is Grandparents grandparents)
                 {
-                    if (synthSets.InBounds(grandparents.Grandparent1.ID))
-                    {
-                        synthSets[grandparents.Grandparent1.ID].Add(synth);
-                    }
-                    if (synthSets.InBounds(grandparents.Grandparent2.ID))
-                    {
-                        synthSets[grandparents.Grandparent2.ID].Add(synth);
-                    }
-                    if (synthSets.InBounds(grandparents.Grandparent3.ID))
-                    {
-                        synthSets[grandparents.Grandparent3.ID].Add(synth);
-                    }
-                    if (synthSets.InBounds(grandparents.Grandparent4.ID))
-                    {
-                        synthSets[grandparents.Grandparent4.ID].Add(synth);
-                    }
+                    synthSets.AddSynth(grandparents.Grandparent1, synth);
+                    synthSets.AddSynth(grandparents.Grandparent2, synth);
+                    synthSets.AddSynth(grandparents.Grandparent3, synth);
+                    synthSets.AddSynth(grandparents.Grandparent4, synth);
                 }
             }
             return synthSets;
