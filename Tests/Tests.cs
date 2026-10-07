@@ -1,5 +1,6 @@
 ﻿using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.RegularExpressions;
 using Yggdrasil.Json;
 using Yggdrasil.Main;
@@ -87,9 +88,15 @@ namespace Tests
         public void TestGetAllSynths()
         {
             Monster[] monstersById = MonsterJsonUtils.GetMonstersJson().CreateMonsters();
-            FrozenDictionary<string, Monster> monstersByName = monstersById.ToFrozenDictionary(monster => monster.Name);
-            HashSet<Synthesis>[] synthsByResult = SynthesesJsonUtils.GetSynths().CreateAllSyntheses(monstersByName).GetSynthsByResult(monstersById.Length);
+            Dictionary<string, Monster> monstersByName = monstersById.ToDictionary(monster => monster.Name);
+
+            List<Synthesis> allSynths = SynthesesJsonUtils.GetSynths().CreateAllSyntheses(monstersByName).Distinct().ToList();
+            HashSet<Synthesis>[] synthsByResult = allSynths.GetSynthsByResult(monstersById.Length);
+            HashSet<Synthesis>[] synthsByParent = allSynths.GetSynthsByParent(monstersById.Length);
+
+            Assert.IsNotEmpty(allSynths);
             Assert.IsNotEmpty(synthsByResult);
+            Assert.IsNotEmpty(synthsByParent);
         }
     }
 }
