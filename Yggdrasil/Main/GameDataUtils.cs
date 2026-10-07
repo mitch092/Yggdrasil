@@ -2,6 +2,7 @@
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using static Yggdrasil.Json.LocationProgressionJsonUtils;
 using static Yggdrasil.Json.MonsterJsonUtils;
 using static Yggdrasil.Json.MonsterLocationsJsonUtils;
@@ -89,11 +90,30 @@ namespace Yggdrasil.Main
             // Given the LocationProgress ID, returns all Monsters that can be scouted at that point in the game.
             FrozenSet<Monster>[] ScoutableMonsters);
 
+        public static IEnumerable<Monster> ToMonsters(this IEnumerable<MonsterJson> monstersJson)
+        {
+            foreach (var monsterJson in monstersJson)
+            {
+                if (monsterJson.Number is int monsterId) 
+                {
+                    FamilyType family = (FamilyType)monsterJson.FamilyId;
+                    if (Enum.IsDefined(family)) 
+                    {
+                        RankType rank = (RankType)monsterJson.RankId;
+                        if (Enum.IsDefined(rank)) 
+                        {
+                            yield return new(monsterId - 1, monsterJson.Name, family, rank);
+                        }
+                    }
+                }
+            }
+        }
+
         public static Monster[] CreateMonsters(this IEnumerable<MonsterJson> monstersJson) =>
             monstersJson
-            .Where(monster => monster.Number != null)
-            .Select(monster => new Monster(monster.Number!.Value - 1, monster.Name, (FamilyType)monster.FamilyId, (RankType)monster.RankId))
+            .ToMonsters()
             .OrderBy(monster => monster.ID)
+            .DistinctBy(monster => monster.ID)
             .ToArray();
 
         public static Synthesis? GetGrandparentSynthesis(this GrandparentSynthesisJson quadSynth, IReadOnlyDictionary<string, Monster> monstersByName)
