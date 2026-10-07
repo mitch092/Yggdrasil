@@ -70,25 +70,25 @@ namespace Yggdrasil.Main
             Monster[] MonstersbyId,
 
             // Given the Monster's name, find its record.
-            FrozenDictionary<string, Monster> MonstersByName,
+            Dictionary<string, Monster> MonstersByName,
 
             // Array of size 526.
             // Given the Monster's ID, find all syntheses that produce Monster.
             // i.e. King Slime => ((Behemoth Slime, Behemoth Slime), King Slime)
-            FrozenSet<Synthesis>[] SynthsByResult,
+            HashSet<Synthesis>[] SynthsByResult,
 
             // Array of size 526.
             // Given the Monster's ID, find all syntheses that consume Monster.
             // i.e. Behemoth Slime => ((Behemoth Slime, Behemoth Slime), King Slime)
-            FrozenSet<Synthesis>[] SynthsByParent,
+            HashSet<Synthesis>[] SynthsByParent,
 
             // Array of size 526.
             // Given the Monster's ID, returns every Monster that is part of its entire, concrete synthesis graph (aka, all of its possible ancestors).
-            FrozenSet<Synthesis>[] RelevantMonsters,
+            HashSet<Synthesis>[] RelevantMonsters,
 
             // Array of size 35.
             // Given the LocationProgress ID, returns all Monsters that can be scouted at that point in the game.
-            FrozenSet<Monster>[] ScoutableMonsters);
+            HashSet<Monster>[] ScoutableMonsters);
 
         public static IEnumerable<Monster> ToMonsters(this IEnumerable<MonsterJson> monstersJson)
         {
@@ -226,14 +226,21 @@ namespace Yggdrasil.Main
             }
         }
 
-        public static FrozenSet<Synthesis>[] GetSynthsByResult(this IEnumerable<Synthesis> synths, int monsterCount) 
+        public static HashSet<Synthesis>[] GetSynthsByResult(this IEnumerable<Synthesis> synths, int monsterCount) 
         {
-            HashSet<Synthesis>[] synthSets = Enumerable.Repeat(new HashSet<Synthesis>(), monsterCount).ToArray();
+            HashSet<Synthesis>[] synthSets = new HashSet<Synthesis>[monsterCount];
+            for (int i = 0; i != monsterCount; ++i) 
+            {
+                synthSets[i] = new HashSet<Synthesis>();
+            }
             foreach (Synthesis synth in synths) 
             {
-                synthSets[synth.Result.ID].Add(synth);
+                if (0 <= synth.Result.ID && synth.Result.ID < monsterCount) 
+                {
+                    synthSets[synth.Result.ID].Add(synth);
+                }                
             }
-            return synthSets.Select(x => x.ToFrozenSet()).ToArray();
+            return synthSets;
         }
 
         public static GameData CreateGameData(
@@ -243,8 +250,8 @@ namespace Yggdrasil.Main
             IEnumerable<LocationProgression> locationProgressionsJson)
         {
             Monster[] monstersById = monstersJson.CreateMonsters();
-            FrozenDictionary<string, Monster> monstersByName = monstersById.ToFrozenDictionary(monster => monster.Name);
-            FrozenSet<Synthesis>[] synthsByResult = synthesesJson.CreateAllSyntheses(monstersByName).GetSynthsByResult(monstersById.Length);
+            Dictionary<string, Monster> monstersByName = monstersById.ToDictionary(monster => monster.Name);
+            HashSet<Synthesis>[] synthsByResult = synthesesJson.CreateAllSyntheses(monstersByName).GetSynthsByResult(monstersById.Length);
 
 
             throw new NotImplementedException();

@@ -1,4 +1,5 @@
 ﻿using System.Collections.Frozen;
+using System.Collections.Generic;
 using System.Text.RegularExpressions;
 using Yggdrasil.Json;
 using Yggdrasil.Main;
@@ -87,7 +88,7 @@ namespace Tests
         {
             Monster[] monstersById = MonsterJsonUtils.GetMonstersJson().CreateMonsters();
             FrozenDictionary<string, Monster> monstersByName = monstersById.ToFrozenDictionary(monster => monster.Name);
-            FrozenSet<Synthesis>[] synthsByResult = SynthesesJsonUtils.GetSynths().CreateAllSyntheses(monstersByName).GetSynthsByResult(monstersById.Length);
+            HashSet<Synthesis>[] synthsByResult = SynthesesJsonUtils.GetSynths().CreateAllSyntheses(monstersByName).GetSynthsByResult(monstersById.Length);
             Assert.IsNotEmpty(synthsByResult);
         }
     }
