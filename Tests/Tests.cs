@@ -1,5 +1,8 @@
-﻿using Yggdrasil.Json;
+﻿using System.Text.RegularExpressions;
+using Yggdrasil.Json;
 using Yggdrasil.Main;
+using static Yggdrasil.Json.SynthesesJsonUtils;
+using static Yggdrasil.Main.GameDataUtils;
 
 namespace Tests
 {
@@ -34,6 +37,47 @@ namespace Tests
         public void TestCreateMonsters()
         {
             Assert.HasCount(526, MonsterJsonUtils.GetMonstersJson().CreateMonsters());
+        }
+
+        [TestMethod]
+        public void TestFamilyRankRegex()
+        {
+            Match match = FamilyRankRegex().Match("Dragon Family (D)");
+            Assert.IsTrue(match.Success);
+            Assert.AreEqual("Dragon", match.Groups[1].Value);
+            Assert.AreEqual("D", match.Groups[2].Value);
+        }
+
+        [TestMethod]
+        public void TestFamilyRankRegex2()
+        {
+            Match match = FamilyRankRegex().Match("??? Family (Any)");
+            Assert.IsTrue(match.Success);
+            Assert.AreEqual("???", match.Groups[1].Value);
+            Assert.AreEqual("Any", match.Groups[2].Value);
+        }
+
+        [TestMethod]
+        public void TestGetFamilyRank()
+        {
+            int count = 0;
+
+            foreach (SynthesisJson synthesisJson in SynthesesJsonUtils.GetSynths()) 
+            {
+                if (synthesisJson is ParentSynthesisJson parentSynthesisJson) 
+                {
+                    if (GameDataUtils.GetFamilyRank(parentSynthesisJson.Parent1) != null) 
+                    {
+                        count++;
+                    }
+                    if (GameDataUtils.GetFamilyRank(parentSynthesisJson.Parent2) != null) 
+                    {
+                        count++;
+                    }
+                }
+            }
+
+            Assert.AreEqual(539, count);
         }
     }
 }

@@ -2,7 +2,7 @@
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Linq;
-using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using static Yggdrasil.Json.LocationProgressionJsonUtils;
 using static Yggdrasil.Json.MonsterJsonUtils;
 using static Yggdrasil.Json.MonsterLocationsJsonUtils;
@@ -10,7 +10,7 @@ using static Yggdrasil.Json.SynthesesJsonUtils;
 
 namespace Yggdrasil.Main
 {
-    public static class GameDataUtils
+    public static partial class GameDataUtils
     {
         public sealed record Monster(int ID, string Name, FamilyType Family, RankType Rank);
 
@@ -130,22 +130,49 @@ namespace Yggdrasil.Main
             return default;
         }
 
-        public static Synthesis? GetParentSynthesis(this ParentSynthesisJson parentSynth, IReadOnlyDictionary<string, Monster> monstersByName)
+
+        [GeneratedRegex(@"\A\s*(\S+)\s+Family\s*\((\S+)\)\s*\z")]
+        public static partial Regex FamilyRankRegex();
+
+        public static (FamilyType Family, RankType Rank)? GetFamilyRank(string synthesis) 
         {
-            if (monstersByName.GetValueOrDefault(parentSynth.Parent1) is Monster parent1 &&
-                monstersByName.GetValueOrDefault(parentSynth.Parent2) is Monster parent2 &&
-                monstersByName.GetValueOrDefault(parentSynth.Result) is Monster result)
+            Match match = FamilyRankRegex().Match(synthesis);
+            if (match.Success && 
+                Enum.TryParse(match.Groups[1].Value, out FamilyType family) &&
+                Enum.TryParse(match.Groups[2].Value, out RankType rank)) 
             {
-                Parents parents = new(parent1, parent2);
-                return new(parents, result);
+                return (family, rank);
             }
             return default;
         }
 
-
         public static IEnumerable<Synthesis> GetAllParentSyntheses(this ParentSynthesisJson parentFusionJson, IReadOnlyDictionary<string, Monster> monstersByName)
         {
-            throw new NotImplementedException();
+            if (monstersByName.GetValueOrDefault(parentFusionJson.Result) is Monster result) 
+            {
+                if (monstersByName.GetValueOrDefault(parentFusionJson.Parent1) is Monster parent1)
+                {
+                    if (monstersByName.GetValueOrDefault(parentFusionJson.Parent2) is Monster parent2)
+                    {
+                        yield return new Synthesis(new Parents(parent1, parent2), result);
+                    }
+                    else if (true) 
+                    {
+                        //  \b(\w+)\s+Family\s+\((\w+)\)\b
+                    }
+                }
+                else if (true) 
+                {
+                    if (monstersByName.GetValueOrDefault(parentFusionJson.Parent2) is Monster parent2)
+                    {
+
+                    }
+                    else if (true)
+                    {
+
+                    }
+                }
+            }
         }
 
         public static IEnumerable<Synthesis> CreateAllSyntheses(this IEnumerable<SynthesisJson> syntheses, IReadOnlyDictionary<string, Monster> monstersByName)
