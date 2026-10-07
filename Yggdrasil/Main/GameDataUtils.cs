@@ -1,5 +1,4 @@
 ﻿using System;
-using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -7,7 +6,6 @@ using static Yggdrasil.Json.LocationProgressionJsonUtils;
 using static Yggdrasil.Json.MonsterJsonUtils;
 using static Yggdrasil.Json.MonsterLocationsJsonUtils;
 using static Yggdrasil.Json.SynthesesJsonUtils;
-using static Yggdrasil.Main.GameDataUtils;
 
 namespace Yggdrasil.Main
 {
@@ -18,48 +16,48 @@ namespace Yggdrasil.Main
         public abstract record Ingredients;
         public sealed record Parents : Ingredients
         {
-            public Monster A { get; }
-            public Monster B { get; }
+            public Monster Parent1 { get; }
+            public Monster Parent2 { get; }
 
-            public Parents(Monster a, Monster b)
+            public Parents(Monster parent1, Monster parent2)
             {
-                (A, B) = a.ID < b.ID ? (a, b) : (b, a);
+                (Parent1, Parent2) = parent1.ID < parent2.ID ? (parent1, parent2) : (parent2, parent1);
             }
         }
         public sealed record Grandparents : Ingredients
         {
-            public Monster A { get; }
-            public Monster B { get; }
-            public Monster C { get; }
-            public Monster D { get; }
+            public Monster Grandparent1 { get; }
+            public Monster Grandparent2 { get; }
+            public Monster Grandparent3 { get; }
+            public Monster Grandparent4 { get; }
 
-            public Grandparents(Monster a, Monster b, Monster c, Monster d)
+            public Grandparents(Monster grandparent1, Monster grandparent2, Monster grandparent3, Monster grandparent4)
             {
-                if (a.ID > b.ID)
+                if (grandparent1.ID > grandparent2.ID)
                 {
-                    (a, b) = (b, a);
+                    (grandparent1, grandparent2) = (grandparent2, grandparent1);
                 }
-                if (c.ID > d.ID)
+                if (grandparent3.ID > grandparent4.ID)
                 {
-                    (c, d) = (d, c);
+                    (grandparent3, grandparent4) = (grandparent4, grandparent3);
                 }
-                if (a.ID > c.ID)
+                if (grandparent1.ID > grandparent3.ID)
                 {
-                    (a, c) = (c, a);
+                    (grandparent1, grandparent3) = (grandparent3, grandparent1);
                 }
-                if (b.ID > d.ID)
+                if (grandparent2.ID > grandparent4.ID)
                 {
-                    (b, d) = (d, b);
+                    (grandparent2, grandparent4) = (grandparent4, grandparent2);
                 }
-                if (b.ID > c.ID)
+                if (grandparent2.ID > grandparent3.ID)
                 {
-                    (b, c) = (c, b);
+                    (grandparent2, grandparent3) = (grandparent3, grandparent2);
                 }
 
-                A = a;
-                B = b;
-                C = c;
-                D = d;
+                Grandparent1 = grandparent1;
+                Grandparent2 = grandparent2;
+                Grandparent3 = grandparent3;
+                Grandparent4 = grandparent4;
             }
         }
 
@@ -259,32 +257,32 @@ namespace Yggdrasil.Main
             {
                 if (synth.Ingredients is Parents parents)
                 {
-                    if (synthSets.InBounds(parents.A.ID))
+                    if (synthSets.InBounds(parents.Parent1.ID))
                     {
-                        synthSets[parents.A.ID].Add(synth);
+                        synthSets[parents.Parent1.ID].Add(synth);
                     }
-                    if (synthSets.InBounds(parents.B.ID))
+                    if (synthSets.InBounds(parents.Parent2.ID))
                     {
-                        synthSets[parents.B.ID].Add(synth);
+                        synthSets[parents.Parent2.ID].Add(synth);
                     }
                 }
                 else if (synth.Ingredients is Grandparents grandparents)
                 {
-                    if (synthSets.InBounds(grandparents.A.ID))
+                    if (synthSets.InBounds(grandparents.Grandparent1.ID))
                     {
-                        synthSets[grandparents.A.ID].Add(synth);
+                        synthSets[grandparents.Grandparent1.ID].Add(synth);
                     }
-                    if (synthSets.InBounds(grandparents.B.ID))
+                    if (synthSets.InBounds(grandparents.Grandparent2.ID))
                     {
-                        synthSets[grandparents.B.ID].Add(synth);
+                        synthSets[grandparents.Grandparent2.ID].Add(synth);
                     }
-                    if (synthSets.InBounds(grandparents.C.ID))
+                    if (synthSets.InBounds(grandparents.Grandparent3.ID))
                     {
-                        synthSets[grandparents.C.ID].Add(synth);
+                        synthSets[grandparents.Grandparent3.ID].Add(synth);
                     }
-                    if (synthSets.InBounds(grandparents.D.ID))
+                    if (synthSets.InBounds(grandparents.Grandparent4.ID))
                     {
-                        synthSets[grandparents.D.ID].Add(synth);
+                        synthSets[grandparents.Grandparent4.ID].Add(synth);
                     }
                 }
             }
