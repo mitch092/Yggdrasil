@@ -7,6 +7,7 @@ using static Yggdrasil.Json.LocationProgressionJsonUtils;
 using static Yggdrasil.Json.MonsterJsonUtils;
 using static Yggdrasil.Json.MonsterLocationsJsonUtils;
 using static Yggdrasil.Json.SynthesesJsonUtils;
+using static Yggdrasil.Main.GameDataUtils;
 
 namespace Yggdrasil.Main
 {
@@ -149,17 +150,17 @@ namespace Yggdrasil.Main
         public static IEnumerable<Monster> GetMatches(this IEnumerable<Monster> allMonsters, FamilyType family, RankType rank) =>
             allMonsters.Where(monster => family == monster.Family && (rank == RankType.Any || rank == monster.Rank));
 
-        public static IEnumerable<Parents> GetMatches(this IEnumerable<Monster> allMonsters, FamilyType family1, FamilyType family2, RankType rank) 
+        public static IEnumerable<Parents> GetMatches(this IEnumerable<Monster> allMonsters, FamilyType family1, FamilyType family2, RankType rank)
         {
-            foreach (Monster monster1 in allMonsters) 
+            foreach (Monster monster1 in allMonsters)
             {
-                if (monster1.Family == family1) 
+                if (monster1.Family == family1)
                 {
-                    foreach (Monster monster2 in allMonsters) 
+                    foreach (Monster monster2 in allMonsters)
                     {
-                        if (monster2.Family == family2) 
+                        if (monster2.Family == family2)
                         {
-                            if (monster1.Rank == rank || monster2.Rank == rank) 
+                            if (monster1.Rank == rank || monster2.Rank == rank)
                             {
                                 yield return new Parents(monster1, monster2);
                             }
@@ -226,19 +227,66 @@ namespace Yggdrasil.Main
             }
         }
 
-        public static HashSet<Synthesis>[] GetSynthsByResult(this IEnumerable<Synthesis> synths, int monsterCount) 
+        public static bool InBounds<T>(this ICollection<T> collection, int index) => 0 <= index && index < collection.Count;
+
+        public static HashSet<T>[] CreateEmptySets<T>(int count)
         {
-            HashSet<Synthesis>[] synthSets = new HashSet<Synthesis>[monsterCount];
-            for (int i = 0; i != monsterCount; ++i) 
+            HashSet<T>[] sets = new HashSet<T>[count];
+            for (int i = 0; i != count; ++i)
             {
-                synthSets[i] = new HashSet<Synthesis>();
+                sets[i] = new HashSet<T>();
             }
-            foreach (Synthesis synth in synths) 
+            return sets;
+        }
+
+        public static HashSet<Synthesis>[] GetSynthsByResult(this IEnumerable<Synthesis> synths, int monsterCount)
+        {
+            HashSet<Synthesis>[] synthSets = CreateEmptySets<Synthesis>(monsterCount);
+            foreach (Synthesis synth in synths)
             {
-                if (0 <= synth.Result.ID && synth.Result.ID < monsterCount) 
+                if (synthSets.InBounds(synth.Result.ID))
                 {
                     synthSets[synth.Result.ID].Add(synth);
-                }                
+                }
+            }
+            return synthSets;
+        }
+
+        public static HashSet<Synthesis>[] GetSynthsByParent(this IEnumerable<Synthesis> synths, int monsterCount)
+        {
+            HashSet<Synthesis>[] synthSets = CreateEmptySets<Synthesis>(monsterCount);
+            foreach (Synthesis synth in synths)
+            {
+                if (synth.Ingredients is Parents parents)
+                {
+                    if (synthSets.InBounds(parents.A.ID))
+                    {
+                        synthSets[parents.A.ID].Add(synth);
+                    }
+                    if (synthSets.InBounds(parents.B.ID))
+                    {
+                        synthSets[parents.B.ID].Add(synth);
+                    }
+                }
+                else if (synth.Ingredients is Grandparents grandparents)
+                {
+                    if (synthSets.InBounds(grandparents.A.ID))
+                    {
+                        synthSets[grandparents.A.ID].Add(synth);
+                    }
+                    if (synthSets.InBounds(grandparents.B.ID))
+                    {
+                        synthSets[grandparents.B.ID].Add(synth);
+                    }
+                    if (synthSets.InBounds(grandparents.C.ID))
+                    {
+                        synthSets[grandparents.C.ID].Add(synth);
+                    }
+                    if (synthSets.InBounds(grandparents.D.ID))
+                    {
+                        synthSets[grandparents.D.ID].Add(synth);
+                    }
+                }
             }
             return synthSets;
         }
@@ -251,8 +299,10 @@ namespace Yggdrasil.Main
         {
             Monster[] monstersById = monstersJson.CreateMonsters();
             Dictionary<string, Monster> monstersByName = monstersById.ToDictionary(monster => monster.Name);
-            HashSet<Synthesis>[] synthsByResult = synthesesJson.CreateAllSyntheses(monstersByName).GetSynthsByResult(monstersById.Length);
 
+            List<Synthesis> allSynths = synthesesJson.CreateAllSyntheses(monstersByName).Distinct().ToList();
+            HashSet<Synthesis>[] synthsByResult = allSynths.GetSynthsByResult(monstersById.Length);
+            HashSet<Synthesis>[] synthsByParent = allSynths.GetSynthsByParent(monstersById.Length);
 
             throw new NotImplementedException();
         }
