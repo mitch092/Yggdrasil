@@ -85,18 +85,19 @@ namespace Tests
         }
 
         [TestMethod]
-        public void TestGetAllSynths()
+        public void TestGetGameData()
         {
-            Monster[] monstersById = MonsterJsonUtils.GetMonstersJson().CreateMonsters();
-            Dictionary<string, Monster> monstersByName = monstersById.ToDictionary(monster => monster.Name);
+            GameData gamedata = GameDataUtils.GetGameData(
+                MonsterLocationsJsonUtils.GetMonsterLocationsJson(), 
+                SynthesesJsonUtils.GetSynths(), 
+                MonsterJsonUtils.GetMonstersJson(),
+                LocationProgressionJsonUtils.GetLocationProgressionsJson());
 
-            List<Synthesis> allSynths = SynthesesJsonUtils.GetSynths().CreateAllSyntheses(monstersByName).Distinct().ToList();
-            HashSet<Synthesis>[] synthsByResult = allSynths.GetSynthsByResult(monstersById.Length);
-            HashSet<Synthesis>[] synthsByParent = allSynths.GetSynthsByParent(monstersById.Length);
-
-            Assert.IsNotEmpty(allSynths);
-            Assert.IsNotEmpty(synthsByResult);
-            Assert.IsNotEmpty(synthsByParent);
+            Assert.HasCount(526, gamedata.MonstersbyId);
+            Assert.HasCount(526, gamedata.MonstersByName);
+            Assert.HasCount(526, gamedata.SynthsByResult);
+            Assert.HasCount(526, gamedata.SynthsByParent);
+            Assert.HasCount(526, gamedata.RelevantMonsters);
         }
     }
 }

@@ -6,6 +6,7 @@ using static Yggdrasil.Json.LocationProgressionJsonUtils;
 using static Yggdrasil.Json.MonsterJsonUtils;
 using static Yggdrasil.Json.MonsterLocationsJsonUtils;
 using static Yggdrasil.Json.SynthesesJsonUtils;
+using static Yggdrasil.Main.GameDataUtils;
 
 namespace Yggdrasil.Main
 {
@@ -68,6 +69,7 @@ namespace Yggdrasil.Main
             // Given the Monster's ID, find its record.
             Monster[] MonstersbyId,
 
+            // Dictionary of size 526.
             // Given the Monster's name, find its record.
             Dictionary<string, Monster> MonstersByName,
 
@@ -83,7 +85,7 @@ namespace Yggdrasil.Main
 
             // Array of size 526.
             // Given the Monster's ID, returns every Monster that is part of its entire, concrete synthesis graph (aka, all of its possible ancestors).
-            HashSet<Synthesis>[] RelevantMonsters,
+            HashSet<Monster>[] RelevantMonsters,
 
             // Array of size 35.
             // Given the LocationProgress ID, returns all Monsters that can be scouted at that point in the game.
@@ -232,7 +234,7 @@ namespace Yggdrasil.Main
             HashSet<T>[] sets = new HashSet<T>[count];
             for (int i = 0; i != count; ++i)
             {
-                sets[i] = new HashSet<T>();
+                sets[i] = [];
             }
             return sets;
         }
@@ -271,7 +273,43 @@ namespace Yggdrasil.Main
             return synthSets;
         }
 
-        public static GameData CreateGameData(
+        public static bool Visit(this HashSet<Monster> set, Queue<Monster> queue, Monster monster) 
+        {
+            if (set.Add(monster)) 
+            {
+                queue.Enqueue(monster);
+                return true;
+            }
+            return false;
+        }
+
+        public static HashSet<Monster> GetAllRelevantMonsters(this HashSet<Synthesis>[] synthsByResult, Monster monster) 
+        {
+            HashSet<Monster> relevantMonsters = [];
+            Queue<Monster> queue = [];
+            relevantMonsters.Visit(queue, monster);
+            while (queue.TryDequeue(out Monster? currentMonster)) 
+            {
+                foreach (Synthesis synthesis in synthsByResult[currentMonster.ID]) 
+                {
+                    if (synthesis.Ingredients is Parents parents)
+                    {
+                        relevantMonsters.Visit(queue, parents.Parent1);
+                        relevantMonsters.Visit(queue, parents.Parent2);
+                    }
+                    else if (synthesis.Ingredients is Grandparents grandparents) 
+                    {
+                        relevantMonsters.Visit(queue, grandparents.Grandparent1);
+                        relevantMonsters.Visit(queue, grandparents.Grandparent2);
+                        relevantMonsters.Visit(queue, grandparents.Grandparent3);
+                        relevantMonsters.Visit(queue, grandparents.Grandparent4);
+                    }
+                }
+            }
+            return relevantMonsters;
+        }
+
+        public static GameData GetGameData(
             IEnumerable<MonsterLocationJson> monsterLocationsJson,
             IEnumerable<SynthesisJson> synthesesJson,
             IEnumerable<MonsterJson> monstersJson,
@@ -280,11 +318,15 @@ namespace Yggdrasil.Main
             Monster[] monstersById = monstersJson.CreateMonsters();
             Dictionary<string, Monster> monstersByName = monstersById.ToDictionary(monster => monster.Name);
 
-            List<Synthesis> allSynths = synthesesJson.CreateAllSyntheses(monstersByName).Distinct().ToList();
+            Synthesis[] allSynths = synthesesJson.CreateAllSyntheses(monstersByName).Distinct().ToArray();
             HashSet<Synthesis>[] synthsByResult = allSynths.GetSynthsByResult(monstersById.Length);
             HashSet<Synthesis>[] synthsByParent = allSynths.GetSynthsByParent(monstersById.Length);
 
-            throw new NotImplementedException();
+            HashSet<Monster>[] relevantMonsters = monstersById.Select(synthsByResult.GetAllRelevantMonsters).ToArray();
+
+            HashSet<Monster>[] scoutableMonsters = [];
+
+            return new GameData(monstersById, monstersByName, synthsByResult, synthsByParent, relevantMonsters, scoutableMonsters);
         }
     }
 }
