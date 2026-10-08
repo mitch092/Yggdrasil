@@ -262,23 +262,15 @@ namespace Yggdrasil.Main
             HashSet<Synthesis>[] synthSets = CreateEmptySets<Synthesis>(monsterCount);
             foreach (Synthesis synth in synths)
             {
-                if (synth.Ingredients is Parents parents)
+                foreach (Monster monster in GetIngredients(synth))
                 {
-                    synthSets.AddSynth(parents.Parent1, synth);
-                    synthSets.AddSynth(parents.Parent2, synth);
-                }
-                else if (synth.Ingredients is Grandparents grandparents)
-                {
-                    synthSets.AddSynth(grandparents.Grandparent1, synth);
-                    synthSets.AddSynth(grandparents.Grandparent2, synth);
-                    synthSets.AddSynth(grandparents.Grandparent3, synth);
-                    synthSets.AddSynth(grandparents.Grandparent4, synth);
+                    synthSets.AddSynth(monster, synth);
                 }
             }
             return synthSets;
         }
 
-        public static IEnumerable<Monster> GetIngredients(Synthesis synthesis) 
+        public static IEnumerable<Monster> GetIngredients(Synthesis synthesis)
         {
             if (synthesis.Ingredients is Parents parents)
             {
