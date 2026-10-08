@@ -278,26 +278,23 @@ namespace Yggdrasil.Main
             return synthSets;
         }
 
-        public static HashSet<Monster> FlattenSyntheses(IEnumerable<Synthesis> syntheses)
+        public static IEnumerable<Monster> GetIngredients(Synthesis synthesis) 
         {
-            HashSet<Monster> monsters = [];
-            foreach (Synthesis synthesis in syntheses)
+            if (synthesis.Ingredients is Parents parents)
             {
-                if (synthesis.Ingredients is Parents parents)
-                {
-                    monsters.Add(parents.Parent1);
-                    monsters.Add(parents.Parent2);
-                }
-                else if (synthesis.Ingredients is Grandparents grandparents)
-                {
-                    monsters.Add(grandparents.Grandparent1);
-                    monsters.Add(grandparents.Grandparent2);
-                    monsters.Add(grandparents.Grandparent3);
-                    monsters.Add(grandparents.Grandparent4);
-                }
+                yield return parents.Parent1;
+                yield return parents.Parent2;
             }
-            return monsters;
+            else if (synthesis.Ingredients is Grandparents grandparents)
+            {
+                yield return grandparents.Grandparent1;
+                yield return grandparents.Grandparent2;
+                yield return grandparents.Grandparent3;
+                yield return grandparents.Grandparent4;
+            }
         }
+
+        public static HashSet<Monster> FlattenSyntheses(IEnumerable<Synthesis> syntheses) => syntheses.SelectMany(GetIngredients).ToHashSet();
 
         public static HashSet<Monster> GetAllRelevantMonsters(IReadOnlyList<HashSet<Monster>> monsters, Monster monster)
         {

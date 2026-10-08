@@ -97,6 +97,7 @@ namespace Tests
             Assert.HasCount(526, gamedata.MonstersByName);
             Assert.HasCount(526, gamedata.SynthsByResult);
             Assert.HasCount(526, gamedata.SynthsByParent);
+            Assert.HasCount(526, gamedata.DependenciesByResult);
             Assert.HasCount(526, gamedata.RelevantMonsters);
         }
     }
