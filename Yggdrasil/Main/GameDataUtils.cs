@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -82,6 +83,10 @@ namespace Yggdrasil.Main
             // Given the Monster's ID, find all syntheses that consume Monster.
             // i.e. Behemoth Slime => ((Behemoth Slime, Behemoth Slime), King Slime)
             HashSet<Synthesis>[] SynthsByParent,
+
+            // Array of size 526
+            // Given the Monster's ID, returns all of its possible parents or grandparents.
+            HashSet<Monster>[] DependenciesByResult,
 
             // Array of size 526.
             // Given the Monster's ID, returns every Monster that is part of its entire, concrete synthesis graph (aka, all of its possible ancestors).
@@ -273,36 +278,39 @@ namespace Yggdrasil.Main
             return synthSets;
         }
 
-        public static bool Visit(this HashSet<Monster> set, Queue<Monster> queue, Monster monster) 
+        public static HashSet<Monster> FlattenSyntheses(IEnumerable<Synthesis> syntheses)
         {
-            if (set.Add(monster)) 
+            HashSet<Monster> monsters = [];
+            foreach (Synthesis synthesis in syntheses)
             {
-                queue.Enqueue(monster);
-                return true;
+                if (synthesis.Ingredients is Parents parents)
+                {
+                    monsters.Add(parents.Parent1);
+                    monsters.Add(parents.Parent2);
+                }
+                else if (synthesis.Ingredients is Grandparents grandparents)
+                {
+                    monsters.Add(grandparents.Grandparent1);
+                    monsters.Add(grandparents.Grandparent2);
+                    monsters.Add(grandparents.Grandparent3);
+                    monsters.Add(grandparents.Grandparent4);
+                }
             }
-            return false;
+            return monsters;
         }
 
-        public static HashSet<Monster> GetAllRelevantMonsters(this HashSet<Synthesis>[] synthsByResult, Monster monster) 
+        public static HashSet<Monster> GetAllRelevantMonsters(IReadOnlyList<HashSet<Monster>> monsters, Monster monster)
         {
-            HashSet<Monster> relevantMonsters = [];
+            HashSet<Monster> relevantMonsters = [monster];
             Queue<Monster> queue = [];
-            relevantMonsters.Visit(queue, monster);
-            while (queue.TryDequeue(out Monster? currentMonster)) 
+            queue.Enqueue(monster);
+            while (queue.TryDequeue(out Monster? currentMonster))
             {
-                foreach (Synthesis synthesis in synthsByResult[currentMonster.ID]) 
+                foreach (Monster ancestor in monsters[currentMonster.ID])
                 {
-                    if (synthesis.Ingredients is Parents parents)
+                    if (relevantMonsters.Add(ancestor))
                     {
-                        relevantMonsters.Visit(queue, parents.Parent1);
-                        relevantMonsters.Visit(queue, parents.Parent2);
-                    }
-                    else if (synthesis.Ingredients is Grandparents grandparents) 
-                    {
-                        relevantMonsters.Visit(queue, grandparents.Grandparent1);
-                        relevantMonsters.Visit(queue, grandparents.Grandparent2);
-                        relevantMonsters.Visit(queue, grandparents.Grandparent3);
-                        relevantMonsters.Visit(queue, grandparents.Grandparent4);
+                        queue.Enqueue(ancestor);
                     }
                 }
             }
@@ -322,11 +330,11 @@ namespace Yggdrasil.Main
             HashSet<Synthesis>[] synthsByResult = allSynths.GetSynthsByResult(monstersById.Length);
             HashSet<Synthesis>[] synthsByParent = allSynths.GetSynthsByParent(monstersById.Length);
 
-            HashSet<Monster>[] relevantMonsters = monstersById.Select(synthsByResult.GetAllRelevantMonsters).ToArray();
-
+            HashSet<Monster>[] dependenciesByResult = synthsByResult.Select(FlattenSyntheses).ToArray();
+            HashSet<Monster>[] relevantMonsters = monstersById.Select(monster => GetAllRelevantMonsters(dependenciesByResult, monster)).ToArray();
             HashSet<Monster>[] scoutableMonsters = [];
 
-            return new GameData(monstersById, monstersByName, synthsByResult, synthsByParent, relevantMonsters, scoutableMonsters);
+            return new GameData(monstersById, monstersByName, synthsByResult, synthsByParent, dependenciesByResult, relevantMonsters, scoutableMonsters);
         }
     }
 }
