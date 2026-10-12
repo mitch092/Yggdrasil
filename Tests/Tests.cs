@@ -106,5 +106,13 @@ namespace Tests
             List<GameAction> gameActions = SolverUtils.Solve(gameData, new Dictionary<string, int>(), "Shell Slime", 0).ToList();
             Assert.HasCount(3, gameActions);
         }
+
+        [TestMethod]
+        public void TestSolver2()
+        {
+            GameData gameData = GameDataUtils.GetGameData();
+            List<GameAction> gameActions = SolverUtils.Solve(gameData, new Dictionary<string, int>(), "Bubble Slime", 0).ToList();
+            Assert.IsNotEmpty(gameActions);
+        }
     }
 }
