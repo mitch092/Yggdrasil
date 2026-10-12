@@ -1,5 +1,6 @@
 ﻿using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Yggdrasil.Json;
@@ -110,8 +111,10 @@ namespace Tests
         [TestMethod]
         public void TestSolver2()
         {
+            Stopwatch stopwatch = Stopwatch.StartNew();
             GameData gameData = GameDataUtils.GetGameData();
             List<GameAction> gameActions = SolverUtils.Solve(gameData, new Dictionary<string, int>(), "Bubble Slime", 0).ToList();
+            var time = stopwatch.Elapsed;
             Assert.IsNotEmpty(gameActions);
         }
     }
