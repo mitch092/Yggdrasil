@@ -326,6 +326,50 @@ namespace Yggdrasil.Main
             return copies.Values.DefaultIfEmpty(0).Max();
         }
 
+        /// <summary>
+        /// Returns all monsters that can be scouted in each area.
+        /// </summary>
+        /// <param name="monstersByName"></param>
+        /// <param name="locationProgressionsJson"></param>
+        /// <param name="monsterLocationsJson"></param>
+        /// <returns></returns>
+        public static HashSet<Monster>[] GetMonstersPerLocation(Dictionary<string, Monster> monstersByName, IEnumerable<LocationProgression> locationProgressionsJson, IEnumerable<MonsterLocationJson> monsterLocationsJson) 
+        {
+            Dictionary<string, LocationProgression> locationsByName = locationProgressionsJson.ToDictionary(location => location.Location);
+            Dictionary<LocationProgression, HashSet<Monster>> monstersByLocation = locationProgressionsJson.ToDictionary(key => key, val => new HashSet<Monster>());
+
+            foreach (MonsterLocationJson monsterLocationJson in monsterLocationsJson) 
+            {
+                if (monstersByName.TryGetValue(monsterLocationJson.Monster, out Monster? monster)) 
+                {
+                    foreach (LocationJson locationJson in monsterLocationJson.Locations)
+                    {
+                        if (locationsByName.TryGetValue(locationJson.Location, out LocationProgression? locationProgression))
+                        {
+                            if (monstersByLocation.TryGetValue(locationProgression, out HashSet<Monster>? monsters))
+                            {
+                                monsters.Add(monster);
+                            }
+                        }
+                    }
+                }
+            }
+
+            return monstersByLocation.OrderBy(tuple => tuple.Key.UnlockOrder).Select(tuple => tuple.Value).ToArray();
+        }
+
+        public static HashSet<Monster>[] GetScoutableMonsters(this IEnumerable<HashSet<Monster>> monstersPerLocation) 
+        {
+            List<HashSet<Monster>> scoutableMonsters = [];
+            foreach (HashSet<Monster> monsterLocation in monstersPerLocation) 
+            {
+                HashSet<Monster> latestSet = new(scoutableMonsters.LastOrDefault([]));
+                latestSet.UnionWith(monsterLocation);
+                scoutableMonsters.Add(latestSet);
+            }
+            return scoutableMonsters.ToArray();
+        }
+
         public static GameData GetGameData(
             IEnumerable<MonsterLocationJson> monsterLocationsJson,
             IEnumerable<SynthesisJson> synthesesJson,
@@ -344,7 +388,8 @@ namespace Yggdrasil.Main
 
             int[] maxCopies = monstersById.Select(monster => GetMaxCopies(synthsByParent, monster)).ToArray();
 
-            HashSet<Monster>[] scoutableMonsters = [];
+            HashSet<Monster>[] monstersPerLocation = GetMonstersPerLocation(monstersByName, locationProgressionsJson, monsterLocationsJson);
+            HashSet<Monster>[] scoutableMonsters = monstersPerLocation.GetScoutableMonsters();
 
             return new GameData(monstersById, monstersByName, synthsByResult, synthsByParent, dependenciesByResult, relevantMonsters, maxCopies, scoutableMonsters);
         }

@@ -100,6 +100,7 @@ namespace Tests
             Assert.HasCount(526, gamedata.DependenciesByResult);
             Assert.HasCount(526, gamedata.RelevantMonsters);
             Assert.HasCount(526, gamedata.MaxCopies);
+            Assert.HasCount(35, gamedata.ScoutableMonsters);
         }
     }
 }
