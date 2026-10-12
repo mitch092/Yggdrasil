@@ -1,8 +1,5 @@
-﻿using System;
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Runtime.CompilerServices;
-using System.Text;
-using Yggdrasil.Json;
 using static Yggdrasil.Main.GameDataUtils;
 
 namespace Yggdrasil.Main
@@ -15,6 +12,16 @@ namespace Yggdrasil.Main
 
     public static class InventoryUtils
     {
+        public static Inventory FromDict(Dictionary<Monster, int> dictInventory) 
+        {
+            Inventory inventory = new();
+            foreach ((Monster monster, int count) in dictInventory) 
+            {
+                inventory[monster.ID] = (byte)count;
+            }
+            return inventory;
+        }
+
         public static Inventory Scout(this Inventory inventory, Monster monster)
         {
             inventory[monster.ID]++;
