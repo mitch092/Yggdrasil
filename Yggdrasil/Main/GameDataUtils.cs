@@ -319,14 +319,7 @@ namespace Yggdrasil.Main
                 {
                     if (parent.ID == monster.ID) 
                     {
-                        if (copies.TryGetValue(synth, out var _))
-                        {
-                            copies[synth]++;
-                        }
-                        else 
-                        {
-                            copies[synth] = 1;
-                        }
+                        copies[synth] = copies.GetValueOrDefault(synth, 0) + 1;
                     }
                 }
             }
