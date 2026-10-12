@@ -12,8 +12,18 @@ namespace Yggdrasil.Main
         public sealed record ScoutAction(Monster Monster);
         public sealed record SynthAction(Synthesis Synthesis);
 
-        public sealed record GameActionHistory(GameAction GameAction, GameActionHistory? PreviousGameAction);
+        public sealed record History<T>(T Node, History<T>? Previous);
 
-        
+        public sealed record Node(Inventory Inventory, History<GameAction>? History);        
+
+        public static IEnumerable<Node> CreateNeighbors(GameData gameData, Node currentNode) 
+        {
+            throw new NotImplementedException();
+        }
+
+        public static List<GameAction> Solve(Dictionary<string, int> inventory, string targetMonster, int progressLevel)
+        {
+            throw new NotImplementedException();
+        }
     }
 }
