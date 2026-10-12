@@ -53,7 +53,7 @@ namespace Yggdrasil.Main
             Inventory inventory = heapDictionary.FromDict();
             Node rootNode = new(inventory, null);
 
-            HashSet<Node> visitedNodes = [rootNode];
+            HashSet<Inventory> visitedNodes = [rootNode.Inventory];
             Queue<Node> queue = [];
             queue.Enqueue(rootNode);
 
@@ -66,7 +66,7 @@ namespace Yggdrasil.Main
 
                 foreach (Node neighbor in CreateNeighbors(gameData, currentNode, targetMonster, progressLevel)) 
                 {
-                    if (visitedNodes.Add(neighbor)) 
+                    if (visitedNodes.Add(neighbor.Inventory)) 
                     {
                         queue.Enqueue(neighbor);
                     }
