@@ -401,7 +401,7 @@ namespace Yggdrasil.Main
                 MonsterJsonUtils.GetMonstersJson(),
                 LocationProgressionJsonUtils.GetLocationProgressionsJson());
 
-        public static Dictionary<Monster, int> CreateInventory(this Dictionary<string, Monster> monstersByName, Dictionary<string, int> nameInventory)
+        public static Dictionary<Monster, int> FromNames(this Dictionary<string, Monster> monstersByName, Dictionary<string, int> nameInventory)
         {
             Dictionary<Monster, int> inventory = [];
             foreach ((string name, int count) in nameInventory)

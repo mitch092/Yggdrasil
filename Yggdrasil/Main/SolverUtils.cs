@@ -14,17 +14,14 @@ namespace Yggdrasil.Main
 
         public sealed record Node(Inventory Inventory, History<GameAction>? History);
 
-        public static Node? Solve(GameData gameData, Dictionary<Monster, int> heapDictionary, Monster targetMonster, int progressLevel)
+        public static Node? Solve(GameData gameData, Node rootNode, Monster targetMonster, int progressLevel)
         {
-            Inventory inventory = heapDictionary.FromDict();
-            Node rootNode = new(inventory, null);
+            HashSet<Synthesis>[] relevantSynths = gameData.SynthsByParent.Select(set => set.Where(synth => gameData.RelevantMonsters[targetMonster.ID].Contains(synth.Result)).ToHashSet()).ToArray();
+            Monster[] scoutableMonsters = gameData.ScoutableMonsters[progressLevel].Intersect(gameData.RelevantMonsters[targetMonster.ID]).ToArray();
 
             HashSet<Inventory> visitedNodes = [rootNode.Inventory];
             Queue<Node> queue = [];
             queue.Enqueue(rootNode);
-
-            HashSet<Synthesis>[] relevantSynths = gameData.SynthsByParent.Select(set => set.Where(synth => gameData.RelevantMonsters[targetMonster.ID].Contains(synth.Result)).ToHashSet()).ToArray();
-            Monster[] scoutableMonsters = gameData.ScoutableMonsters[progressLevel].Intersect(gameData.RelevantMonsters[targetMonster.ID]).ToArray();
 
             while (queue.TryDequeue(out Node? currentNode))
             {
@@ -77,11 +74,12 @@ namespace Yggdrasil.Main
         {
             if (gameData.MonstersByName.TryGetValue(targetMonsterName, out Monster? targetMonster))
             {
-                Dictionary<Monster, int> inventory = gameData.MonstersByName.CreateInventory(nameInventory);
-                Node? node = Solve(gameData, inventory, targetMonster, progressLevel);
+                Inventory inventory = gameData.MonstersByName.FromNames(nameInventory).FromDict();
+                Node rootNode = new(inventory, null);
+                Node? targetNode = Solve(gameData, rootNode, targetMonster, progressLevel);
 
                 Stack<GameAction> stack = [];
-                History<GameAction>? history = node?.History;
+                History<GameAction>? history = targetNode?.History;
                 while (history != null)
                 {
                     stack.Push(history.Node);
