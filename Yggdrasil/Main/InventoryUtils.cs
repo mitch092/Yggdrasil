@@ -12,10 +12,10 @@ namespace Yggdrasil.Main
 
     public static class InventoryUtils
     {
-        public static Inventory FromDict(Dictionary<Monster, int> dictInventory) 
+        public static Inventory FromDict(Dictionary<Monster, int> dictInventory)
         {
             Inventory inventory = new();
-            foreach ((Monster monster, int count) in dictInventory) 
+            foreach ((Monster monster, int count) in dictInventory)
             {
                 inventory[monster.ID] = (byte)count;
             }
@@ -28,17 +28,7 @@ namespace Yggdrasil.Main
             return inventory;
         }
 
-        public static Inventory Synthesize(this Inventory inventory, Synthesis synthesis)
-        {
-            foreach (Monster ingredient in synthesis.GetIngredients())
-            {
-                inventory[ingredient.ID]--;
-            }
-            inventory[synthesis.Result.ID]++;
-            return inventory;
-        }
-
-        public static bool CanSynthesize(this Inventory inventory, Synthesis synthesis)
+        public static Inventory? TrySynthesize(this Inventory inventory, Synthesis synthesis)
         {
             foreach (Monster ingredient in synthesis.GetIngredients())
             {
@@ -48,10 +38,11 @@ namespace Yggdrasil.Main
                 }
                 else
                 {
-                    return false;
+                    return default;
                 }
             }
-            return true;
+            inventory[synthesis.Result.ID]++;
+            return inventory;
         }
     }
 }
