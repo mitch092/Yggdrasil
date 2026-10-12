@@ -158,7 +158,7 @@ namespace Yggdrasil.Main
         }
 
         public static IEnumerable<Monster> GetMatches(this IEnumerable<Monster> allMonsters, FamilyType family, RankType rank) =>
-            allMonsters.Where(monster => family == monster.Family && (rank == RankType.Any || rank == monster.Rank));
+            allMonsters.Where(monster => family == monster.Family && monster.Rank <= rank);
 
         public static IEnumerable<Parents> GetMatches(this IEnumerable<Monster> allMonsters, FamilyType family1, FamilyType family2, RankType rank)
         {
@@ -170,7 +170,7 @@ namespace Yggdrasil.Main
                     {
                         if (monster2.Family == family2)
                         {
-                            if (monster1.Rank == rank || monster2.Rank == rank)
+                            if ((monster1.Rank == rank && monster2.Rank <= rank) || (monster1.Rank <= rank && monster2.Rank == rank))
                             {
                                 yield return new Parents(monster1, monster2);
                             }
@@ -192,7 +192,7 @@ namespace Yggdrasil.Main
                     }
                     else if (GetFamilyRank(parentFusionJson.Parent2) is (FamilyType family, RankType rank))
                     {
-                        foreach (Monster familyRankMatch in monstersByName.Values.GetMatches(family, rank))
+                        foreach (Monster familyRankMatch in monstersByName.Values.GetMatches(family, parent1.Rank))
                         {
                             yield return new Synthesis(new Parents(parent1, familyRankMatch), result);
                         }
@@ -202,7 +202,7 @@ namespace Yggdrasil.Main
                 {
                     if (monstersByName.GetValueOrDefault(parentFusionJson.Parent2) is Monster parent2)
                     {
-                        foreach (Monster familyRankMatch in monstersByName.Values.GetMatches(family, rank))
+                        foreach (Monster familyRankMatch in monstersByName.Values.GetMatches(family, parent2.Rank))
                         {
                             yield return new Synthesis(new Parents(parent2, familyRankMatch), result);
                         }
