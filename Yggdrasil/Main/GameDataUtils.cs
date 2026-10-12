@@ -92,6 +92,10 @@ namespace Yggdrasil.Main
             // Given the Monster's ID, returns every Monster that is part of its entire, concrete synthesis graph (aka, all of its possible ancestors).
             HashSet<Monster>[] RelevantMonsters,
 
+            // Array of size 526,
+            // Given the Monster's ID, returns the max copies needed, out of all fusions that consume that Monster.
+            int[] MaxCopies,
+
             // Array of size 35.
             // Given the LocationProgress ID, returns all Monsters that can be scouted at that point in the game.
             HashSet<Monster>[] ScoutableMonsters);
@@ -270,7 +274,7 @@ namespace Yggdrasil.Main
             return synthSets;
         }
 
-        public static IEnumerable<Monster> GetIngredients(Synthesis synthesis)
+        public static IEnumerable<Monster> GetIngredients(this Synthesis synthesis)
         {
             if (synthesis.Ingredients is Parents parents)
             {
@@ -306,6 +310,29 @@ namespace Yggdrasil.Main
             return relevantMonsters;
         }
 
+        public static int GetMaxCopies(HashSet<Synthesis>[] synthsByParent, Monster monster) 
+        {
+            Dictionary<Synthesis, int> copies = [];
+            foreach (Synthesis synth in synthsByParent[monster.ID]) 
+            {
+                foreach (Monster parent in synth.GetIngredients()) 
+                {
+                    if (parent.ID == monster.ID) 
+                    {
+                        if (copies.TryGetValue(synth, out var _))
+                        {
+                            copies[synth]++;
+                        }
+                        else 
+                        {
+                            copies[synth] = 1;
+                        }
+                    }
+                }
+            }
+            return copies.Values.DefaultIfEmpty(0).Max();
+        }
+
         public static GameData GetGameData(
             IEnumerable<MonsterLocationJson> monsterLocationsJson,
             IEnumerable<SynthesisJson> synthesesJson,
@@ -321,9 +348,12 @@ namespace Yggdrasil.Main
 
             HashSet<Monster>[] dependenciesByResult = synthsByResult.Select(FlattenSyntheses).ToArray();
             HashSet<Monster>[] relevantMonsters = monstersById.Select(monster => GetAllRelevantMonsters(dependenciesByResult, monster)).ToArray();
+
+            int[] maxCopies = monstersById.Select(monster => GetMaxCopies(synthsByParent, monster)).ToArray();
+
             HashSet<Monster>[] scoutableMonsters = [];
 
-            return new GameData(monstersById, monstersByName, synthsByResult, synthsByParent, dependenciesByResult, relevantMonsters, scoutableMonsters);
+            return new GameData(monstersById, monstersByName, synthsByResult, synthsByParent, dependenciesByResult, relevantMonsters, maxCopies, scoutableMonsters);
         }
     }
 }
