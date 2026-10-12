@@ -103,8 +103,8 @@ namespace Tests
         public void TestSolver()
         {
             GameData gameData = GameDataUtils.GetGameData();
-            List<GameAction> gameActions = SolverUtils.Solve(gameData, new Dictionary<string, int>(), "Bubble Slime", 0).ToList();
-            Assert.IsNotEmpty(gameActions);
+            List<GameAction> gameActions = SolverUtils.Solve(gameData, new Dictionary<string, int>(), "Shell Slime", 0).ToList();
+            Assert.HasCount(3, gameActions);
         }
     }
 }
