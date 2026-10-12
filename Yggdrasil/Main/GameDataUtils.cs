@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
+using Yggdrasil.Json;
 using static Yggdrasil.Json.LocationProgressionJsonUtils;
 using static Yggdrasil.Json.MonsterJsonUtils;
 using static Yggdrasil.Json.MonsterLocationsJsonUtils;
@@ -392,6 +393,25 @@ namespace Yggdrasil.Main
             HashSet<Monster>[] scoutableMonsters = monstersPerLocation.GetScoutableMonsters();
 
             return new GameData(monstersById, monstersByName, synthsByResult, synthsByParent, dependenciesByResult, relevantMonsters, maxCopies, scoutableMonsters);
+        }
+
+        public static GameData GetGameData() => GameDataUtils.GetGameData(
+                MonsterLocationsJsonUtils.GetMonsterLocationsJson(),
+                SynthesesJsonUtils.GetSynths(),
+                MonsterJsonUtils.GetMonstersJson(),
+                LocationProgressionJsonUtils.GetLocationProgressionsJson());
+
+        public static Dictionary<Monster, int> CreateInventory(this Dictionary<string, Monster> monstersByName, Dictionary<string, int> nameInventory)
+        {
+            Dictionary<Monster, int> inventory = [];
+            foreach ((string name, int count) in nameInventory)
+            {
+                if (monstersByName.TryGetValue(name, out Monster? monster))
+                {
+                    inventory[monster] = count;
+                }
+            }
+            return inventory;
         }
     }
 }

@@ -7,6 +7,7 @@ using Yggdrasil.Main;
 using static Yggdrasil.Json.MonsterJsonUtils;
 using static Yggdrasil.Json.SynthesesJsonUtils;
 using static Yggdrasil.Main.GameDataUtils;
+using static Yggdrasil.Main.SolverUtils;
 
 namespace Tests
 {
@@ -87,12 +88,7 @@ namespace Tests
         [TestMethod]
         public void TestGetGameData()
         {
-            GameData gamedata = GameDataUtils.GetGameData(
-                MonsterLocationsJsonUtils.GetMonsterLocationsJson(), 
-                SynthesesJsonUtils.GetSynths(), 
-                MonsterJsonUtils.GetMonstersJson(),
-                LocationProgressionJsonUtils.GetLocationProgressionsJson());
-
+            GameData gamedata = GameDataUtils.GetGameData();
             Assert.HasCount(526, gamedata.MonstersbyId);
             Assert.HasCount(526, gamedata.MonstersByName);
             Assert.HasCount(526, gamedata.SynthsByResult);
@@ -101,6 +97,14 @@ namespace Tests
             Assert.HasCount(526, gamedata.RelevantMonsters);
             Assert.HasCount(526, gamedata.MaxCopies);
             Assert.HasCount(35, gamedata.ScoutableMonsters);
+        }
+
+        [TestMethod]
+        public void TestSolver()
+        {
+            GameData gameData = GameDataUtils.GetGameData();
+            List<GameAction> gameActions = SolverUtils.Solve(gameData, new Dictionary<string, int>(), "Bubble Slime", 0).ToList();
+            Assert.IsNotEmpty(gameActions);
         }
     }
 }
