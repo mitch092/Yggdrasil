@@ -1,4 +1,5 @@
 ﻿using System.Collections.Generic;
+using System.Linq;
 using static Yggdrasil.Main.GameDataUtils;
 
 namespace Yggdrasil.Main
@@ -13,41 +14,6 @@ namespace Yggdrasil.Main
 
         public sealed record Node(Inventory Inventory, History<GameAction>? History);
 
-        public static IEnumerable<Node> CreateNeighbors(GameData gameData, Node currentNode, Monster targetMonster, int progressLevel)
-        {
-            foreach (Monster monster in gameData.MonstersbyId)
-            {
-                if (currentNode.Inventory[monster.ID] > 0)
-                {
-                    foreach (Synthesis synthesis in gameData.SynthsByParent[monster.ID])
-                    {
-                        if (gameData.RelevantMonsters[targetMonster.ID].Contains(synthesis.Result) &&
-                            currentNode.Inventory[synthesis.Result.ID] < gameData.MaxCopies[synthesis.Result.ID] &&
-                            currentNode.Inventory.TrySynthesize(synthesis) is Inventory newInventory)
-                        {
-                            SynthAction synthAction = new(synthesis);
-                            History<GameAction> history = new(synthAction, currentNode.History);
-                            Node newNode = new(newInventory, history);
-                            yield return newNode;
-                        }
-                    }
-                }
-            }
-
-            foreach (Monster monster in gameData.ScoutableMonsters[progressLevel])
-            {
-                if (gameData.RelevantMonsters[targetMonster.ID].Contains(monster) &&
-                    currentNode.Inventory[monster.ID] < gameData.MaxCopies[monster.ID])
-                {
-                    Inventory newInventory = currentNode.Inventory.Scout(monster);
-                    ScoutAction scoutAction = new(monster);
-                    History<GameAction> history = new(scoutAction, currentNode.History);
-                    Node newNode = new(newInventory, history);
-                    yield return newNode;
-                }
-            }
-        }
-
         public static Node? Solve(GameData gameData, Dictionary<Monster, int> heapDictionary, Monster targetMonster, int progressLevel)
         {
             Inventory inventory = heapDictionary.FromDict();
@@ -57,6 +23,9 @@ namespace Yggdrasil.Main
             Queue<Node> queue = [];
             queue.Enqueue(rootNode);
 
+            HashSet<Synthesis>[] relevantSynths = gameData.SynthsByParent.Select(set => set.Where(synth => gameData.RelevantMonsters[targetMonster.ID].Contains(synth.Result)).ToHashSet()).ToArray();
+            Monster[] scoutableMonsters = gameData.ScoutableMonsters[progressLevel].Intersect(gameData.RelevantMonsters[targetMonster.ID]).ToArray();
+
             while (queue.TryDequeue(out Node? currentNode))
             {
                 if (currentNode.Inventory[targetMonster.ID] > 0)
@@ -64,11 +33,39 @@ namespace Yggdrasil.Main
                     return currentNode;
                 }
 
-                foreach (Node neighbor in CreateNeighbors(gameData, currentNode, targetMonster, progressLevel)) 
+                foreach (Monster monster in gameData.MonstersbyId)
                 {
-                    if (visitedNodes.Add(neighbor.Inventory)) 
+                    if (currentNode.Inventory[monster.ID] > 0)
                     {
-                        queue.Enqueue(neighbor);
+                        foreach (Synthesis synthesis in relevantSynths[monster.ID])
+                        {
+                            if (currentNode.Inventory[synthesis.Result.ID] < gameData.MaxCopies[synthesis.Result.ID] &&
+                                currentNode.Inventory.TrySynthesize(synthesis) is Inventory newInventory)
+                            {
+                                if (visitedNodes.Add(newInventory))
+                                {
+                                    SynthAction synthAction = new(synthesis);
+                                    History<GameAction> history = new(synthAction, currentNode.History);
+                                    Node newNode = new(newInventory, history);
+                                    queue.Enqueue(newNode);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                foreach (Monster monster in scoutableMonsters)
+                {
+                    if (currentNode.Inventory[monster.ID] < gameData.MaxCopies[monster.ID])
+                    {
+                        Inventory newInventory = currentNode.Inventory.Scout(monster);
+                        if (visitedNodes.Add(newInventory))
+                        {
+                            ScoutAction scoutAction = new(monster);
+                            History<GameAction> history = new(scoutAction, currentNode.History);
+                            Node newNode = new(newInventory, history);
+                            queue.Enqueue(newNode);
+                        }
                     }
                 }
             }
