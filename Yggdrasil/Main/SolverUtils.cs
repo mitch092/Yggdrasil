@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 using static Yggdrasil.Main.GameDataUtils;
 
@@ -36,7 +37,7 @@ namespace Yggdrasil.Main
                     {
                         foreach (Synthesis synthesis in relevantSynths[monster.ID])
                         {
-                            if (currentNode.Inventory[synthesis.Result.ID] < gameData.MaxCopies[synthesis.Result.ID] &&
+                            if (currentNode.Inventory[synthesis.Result.ID] < Math.Max(gameData.MaxCopies[synthesis.Result.ID], 1) &&
                                 currentNode.Inventory.TrySynthesize(synthesis) is Inventory newInventory)
                             {
                                 if (visitedNodes.Add(newInventory))
@@ -53,7 +54,7 @@ namespace Yggdrasil.Main
 
                 foreach (Monster monster in scoutableMonsters)
                 {
-                    if (currentNode.Inventory[monster.ID] < gameData.MaxCopies[monster.ID])
+                    if (currentNode.Inventory[monster.ID] < Math.Max(gameData.MaxCopies[monster.ID], 1))
                     {
                         Inventory newInventory = currentNode.Inventory.Scout(monster);
                         if (visitedNodes.Add(newInventory))
