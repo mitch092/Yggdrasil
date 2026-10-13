@@ -10,10 +10,7 @@ namespace Yggdrasil.Main
         public abstract record GameAction;
         public sealed record ScoutAction(Monster Monster) : GameAction;
         public sealed record SynthAction(Synthesis Synthesis) : GameAction;
-
-        public sealed record History<T>(T Node, History<T>? Previous);
-
-        public sealed record Node(Inventory Inventory, History<GameAction>? History);
+        public sealed record Node(Inventory Inventory, (GameAction GameAction, Node Previous)? History);
 
         public static Node? Solve(GameData gameData, Node rootNode, Monster targetMonster, int progressLevel)
         {
@@ -43,8 +40,7 @@ namespace Yggdrasil.Main
                                 if (visitedNodes.Add(newInventory))
                                 {
                                     SynthAction synthAction = new(synthesis);
-                                    History<GameAction> history = new(synthAction, currentNode.History);
-                                    Node newNode = new(newInventory, history);
+                                    Node newNode = new(newInventory, (synthAction, currentNode));
                                     queue.Enqueue(newNode);
                                 }
                             }
@@ -60,8 +56,7 @@ namespace Yggdrasil.Main
                         if (visitedNodes.Add(newInventory))
                         {
                             ScoutAction scoutAction = new(monster);
-                            History<GameAction> history = new(scoutAction, currentNode.History);
-                            Node newNode = new(newInventory, history);
+                            Node newNode = new(newInventory, (scoutAction, currentNode));
                             queue.Enqueue(newNode);
                         }
                     }
@@ -78,13 +73,11 @@ namespace Yggdrasil.Main
                 Inventory inventory = gameData.MonstersByName.FromNames(nameInventory).FromDict();
                 Node rootNode = new(inventory, null);
                 Node? targetNode = Solve(gameData, rootNode, targetMonster, progressLevel);
-
                 Stack<GameAction> stack = [];
-                History<GameAction>? history = targetNode?.History;
-                while (history != null)
+                while (targetNode?.History is (GameAction gameAction, Node previous))
                 {
-                    stack.Push(history.Node);
-                    history = history.Previous;
+                    stack.Push(gameAction);
+                    targetNode = previous;
                 }
                 while (stack.TryPop(out GameAction? gameAction))
                 {
