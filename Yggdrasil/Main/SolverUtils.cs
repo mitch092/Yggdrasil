@@ -10,7 +10,8 @@ namespace Yggdrasil.Main
         public abstract record GameAction;
         public sealed record ScoutAction(Monster Monster) : GameAction;
         public sealed record SynthAction(Synthesis Synthesis) : GameAction;
-        public sealed record Node(Inventory Inventory, (GameAction GameAction, Node Previous)? History);
+        public readonly record struct History(GameAction GameAction, Node Previous);
+        public sealed record Node(Inventory Inventory, History? History);
 
         public static Node? Solve(GameData gameData, Node rootNode, Monster targetMonster, int progressLevel)
         {
@@ -40,7 +41,7 @@ namespace Yggdrasil.Main
                                 if (visitedNodes.Add(newInventory))
                                 {
                                     SynthAction synthAction = new(synthesis);
-                                    Node newNode = new(newInventory, (synthAction, currentNode));
+                                    Node newNode = new(newInventory, new(synthAction, currentNode));
                                     queue.Enqueue(newNode);
                                 }
                             }
@@ -56,7 +57,7 @@ namespace Yggdrasil.Main
                         if (visitedNodes.Add(newInventory))
                         {
                             ScoutAction scoutAction = new(monster);
-                            Node newNode = new(newInventory, (scoutAction, currentNode));
+                            Node newNode = new(newInventory, new(scoutAction, currentNode));
                             queue.Enqueue(newNode);
                         }
                     }
