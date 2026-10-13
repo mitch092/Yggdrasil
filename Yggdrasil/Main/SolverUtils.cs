@@ -31,7 +31,7 @@ namespace Yggdrasil.Main
                     return currentNode;
                 }
 
-                foreach (Monster monster in gameData.MonstersbyId)
+                foreach (Monster monster in gameData.RelevantMonsters[targetMonster.ID])
                 {
                     if (currentNode.Inventory[monster.ID] > 0)
                     {
