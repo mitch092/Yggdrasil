@@ -10,7 +10,7 @@ namespace Yggdrasil.Main
         public abstract record GameAction;
         public sealed record ScoutAction(Monster Monster) : GameAction;
         public sealed record SynthAction(Synthesis Synthesis) : GameAction;
-        public readonly record struct History(GameAction GameAction, Node Previous);
+        public sealed record History(GameAction GameAction, Node Previous);
         public sealed record Node(Inventory Inventory, History? History);
 
         public static Node? Solve(GameData gameData, Node rootNode, Monster targetMonster, int progressLevel)
