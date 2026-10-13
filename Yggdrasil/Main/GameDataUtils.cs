@@ -64,7 +64,10 @@ namespace Yggdrasil.Main
             }
         }
 
-        public sealed record Synthesis(Ingredients Ingredients, Monster Result);
+        public sealed record Synthesis(int ID, Ingredients Ingredients, Monster Result)
+        {
+            public Synthesis(Ingredients Ingredients, Monster Result) : this(0, Ingredients, Result) { }
+        }
 
         public sealed record GameData(
             // Array of size 526.
@@ -74,6 +77,10 @@ namespace Yggdrasil.Main
             // Dictionary of size 526.
             // Given the Monster's name, find its record.
             Dictionary<string, Monster> MonstersByName,
+
+            // Array of size 166307.
+            // Given the Synthesis's ID, find its record.
+            Synthesis[] SynthesesById,
 
             // Array of size 526.
             // Given the Monster's ID, find all syntheses that produce Monster.
@@ -311,14 +318,14 @@ namespace Yggdrasil.Main
             return relevantMonsters;
         }
 
-        public static int GetMaxCopies(HashSet<Synthesis>[] synthsByParent, Monster monster) 
+        public static int GetMaxCopies(HashSet<Synthesis>[] synthsByParent, Monster monster)
         {
             Dictionary<Synthesis, int> copies = [];
-            foreach (Synthesis synth in synthsByParent[monster.ID]) 
+            foreach (Synthesis synth in synthsByParent[monster.ID])
             {
-                foreach (Monster parent in synth.GetIngredients()) 
+                foreach (Monster parent in synth.GetIngredients())
                 {
-                    if (parent.ID == monster.ID) 
+                    if (parent.ID == monster.ID)
                     {
                         copies[synth] = copies.GetValueOrDefault(synth, 0) + 1;
                     }
@@ -334,14 +341,14 @@ namespace Yggdrasil.Main
         /// <param name="locationProgressionsJson"></param>
         /// <param name="monsterLocationsJson"></param>
         /// <returns></returns>
-        public static HashSet<Monster>[] GetMonstersPerLocation(Dictionary<string, Monster> monstersByName, IEnumerable<LocationProgression> locationProgressionsJson, IEnumerable<MonsterLocationJson> monsterLocationsJson) 
+        public static HashSet<Monster>[] GetMonstersPerLocation(Dictionary<string, Monster> monstersByName, IEnumerable<LocationProgression> locationProgressionsJson, IEnumerable<MonsterLocationJson> monsterLocationsJson)
         {
             Dictionary<string, LocationProgression> locationsByName = locationProgressionsJson.ToDictionary(location => location.Location);
             Dictionary<LocationProgression, HashSet<Monster>> monstersByLocation = locationProgressionsJson.ToDictionary(key => key, val => new HashSet<Monster>());
 
-            foreach (MonsterLocationJson monsterLocationJson in monsterLocationsJson) 
+            foreach (MonsterLocationJson monsterLocationJson in monsterLocationsJson)
             {
-                if (monstersByName.TryGetValue(monsterLocationJson.Monster, out Monster? monster)) 
+                if (monstersByName.TryGetValue(monsterLocationJson.Monster, out Monster? monster))
                 {
                     foreach (LocationJson locationJson in monsterLocationJson.Locations)
                     {
@@ -359,10 +366,10 @@ namespace Yggdrasil.Main
             return monstersByLocation.OrderBy(tuple => tuple.Key.UnlockOrder).Select(tuple => tuple.Value).ToArray();
         }
 
-        public static HashSet<Monster>[] GetScoutableMonsters(this IEnumerable<HashSet<Monster>> monstersPerLocation) 
+        public static HashSet<Monster>[] GetScoutableMonsters(this IEnumerable<HashSet<Monster>> monstersPerLocation)
         {
             List<HashSet<Monster>> scoutableMonsters = [];
-            foreach (HashSet<Monster> monsterLocation in monstersPerLocation) 
+            foreach (HashSet<Monster> monsterLocation in monstersPerLocation)
             {
                 HashSet<Monster> latestSet = new(scoutableMonsters.LastOrDefault([]));
                 latestSet.UnionWith(monsterLocation);
@@ -380,9 +387,9 @@ namespace Yggdrasil.Main
             Monster[] monstersById = monstersJson.CreateMonsters();
             Dictionary<string, Monster> monstersByName = monstersById.ToDictionary(monster => monster.Name);
 
-            Synthesis[] allSynths = synthesesJson.CreateAllSyntheses(monstersByName).Distinct().ToArray();
-            HashSet<Synthesis>[] synthsByResult = allSynths.GetSynthsByResult(monstersById.Length);
-            HashSet<Synthesis>[] synthsByParent = allSynths.GetSynthsByParent(monstersById.Length);
+            Synthesis[] synthsById = synthesesJson.CreateAllSyntheses(monstersByName).Distinct().Select((synth, id) => synth with { ID = id }).ToArray();
+            HashSet<Synthesis>[] synthsByResult = synthsById.GetSynthsByResult(monstersById.Length);
+            HashSet<Synthesis>[] synthsByParent = synthsById.GetSynthsByParent(monstersById.Length);
 
             HashSet<Monster>[] dependenciesByResult = synthsByResult.Select(FlattenSyntheses).ToArray();
             HashSet<Monster>[] relevantMonsters = monstersById.Select(monster => GetAllRelevantMonsters(dependenciesByResult, monster)).ToArray();
@@ -392,7 +399,7 @@ namespace Yggdrasil.Main
             HashSet<Monster>[] monstersPerLocation = GetMonstersPerLocation(monstersByName, locationProgressionsJson, monsterLocationsJson);
             HashSet<Monster>[] scoutableMonsters = monstersPerLocation.GetScoutableMonsters();
 
-            return new GameData(monstersById, monstersByName, synthsByResult, synthsByParent, dependenciesByResult, relevantMonsters, maxCopies, scoutableMonsters);
+            return new GameData(monstersById, monstersByName, synthsById, synthsByResult, synthsByParent, dependenciesByResult, relevantMonsters, maxCopies, scoutableMonsters);
         }
 
         public static GameData GetGameData() => GameDataUtils.GetGameData(
