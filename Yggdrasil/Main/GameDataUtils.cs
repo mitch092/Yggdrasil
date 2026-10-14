@@ -244,6 +244,8 @@ namespace Yggdrasil.Main
             }
         }
 
+        public static bool PruneRedundant(Synthesis synth) => synth.GetIngredients().All(monster => monster != synth.Result);
+
         public static bool InBounds<T>(this ICollection<T> collection, int index) => 0 <= index && index < collection.Count;
 
         public static HashSet<T>[] CreateEmptySets<T>(int count)
@@ -387,7 +389,7 @@ namespace Yggdrasil.Main
             Monster[] monstersById = monstersJson.CreateMonsters();
             Dictionary<string, Monster> monstersByName = monstersById.ToDictionary(monster => monster.Name);
 
-            Synthesis[] synthsById = synthesesJson.CreateAllSyntheses(monstersByName).Distinct().Select((synth, id) => synth with { ID = id }).ToArray();
+            Synthesis[] synthsById = synthesesJson.CreateAllSyntheses(monstersByName).Distinct().Where(PruneRedundant).Select((synth, id) => synth with { ID = id }).ToArray();
             HashSet<Synthesis>[] synthsByResult = synthsById.GetSynthsByResult(monstersById.Length);
             HashSet<Synthesis>[] synthsByParent = synthsById.GetSynthsByParent(monstersById.Length);
 
@@ -462,7 +464,7 @@ namespace Yggdrasil.Main
                 }
                 else if (gameData.SynthsByResult[monster.ID].Count != 0)
                 {
-                    return gameData.SynthsByResult[monster.ID].Min(synth => synth.GetIngredients().Min(Cost) + 1);
+                    return gameData.SynthsByResult[monster.ID].Min(synth => synth.GetIngredients().Sum(Cost) + 1);
                 }
                 else
                 {
