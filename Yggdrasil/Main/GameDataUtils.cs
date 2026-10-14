@@ -420,5 +420,29 @@ namespace Yggdrasil.Main
             }
             return inventory;
         }
+
+        public static Dictionary<Monster, int> GetRelevantMonstersAndActionCount(this GameData gameData, Monster target)
+        {
+            Dictionary<Monster, int> relevantMonsters = [];
+            relevantMonsters[target] = 0;
+            Queue<Monster> queue = [];
+            queue.Enqueue(target);
+            while (queue.TryDequeue(out Monster? currentMonster))
+            {
+                if (relevantMonsters.TryGetValue(currentMonster, out int count))
+                {
+                    int newCount = count + 1;
+                    foreach (Monster parent in gameData.DependenciesByResult[currentMonster.ID])
+                    {
+                        if (!relevantMonsters.TryGetValue(parent, out int lastCount) || newCount < lastCount)
+                        {
+                            relevantMonsters[parent] = newCount;
+                            queue.Enqueue(parent);
+                        }
+                    }
+                }
+            }
+            return relevantMonsters;
+        }
     }
 }

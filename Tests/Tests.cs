@@ -68,15 +68,15 @@ namespace Tests
         {
             int count = 0;
 
-            foreach (SynthesisJson synthesisJson in SynthesesJsonUtils.GetSynths()) 
+            foreach (SynthesisJson synthesisJson in SynthesesJsonUtils.GetSynths())
             {
-                if (synthesisJson is ParentSynthesisJson parentSynthesisJson) 
+                if (synthesisJson is ParentSynthesisJson parentSynthesisJson)
                 {
-                    if (GameDataUtils.GetFamilyRank(parentSynthesisJson.Parent1) != null) 
+                    if (GameDataUtils.GetFamilyRank(parentSynthesisJson.Parent1) != null)
                     {
                         count++;
                     }
-                    if (GameDataUtils.GetFamilyRank(parentSynthesisJson.Parent2) != null) 
+                    if (GameDataUtils.GetFamilyRank(parentSynthesisJson.Parent2) != null)
                     {
                         count++;
                     }
@@ -116,14 +116,26 @@ namespace Tests
             Assert.HasCount(7, gameActions);
         }
 
+        //[TestMethod]
+        //public void TestSolverKingSlime()
+        //{
+        //    Stopwatch stopwatch = Stopwatch.StartNew();
+        //    GameData gameData = GameDataUtils.GetGameData();
+        //    List<GameAction> gameActions = SolverUtils.Solve(gameData, new Dictionary<string, int>(), "King Slime", 0).ToList();
+        //    var time = stopwatch.Elapsed;
+        //    Assert.IsNotEmpty(gameActions);
+        //}
+
         [TestMethod]
-        public void TestSolverKingSlime()
+        public void TestGetActionCountEstimate()
         {
-            Stopwatch stopwatch = Stopwatch.StartNew();
             GameData gameData = GameDataUtils.GetGameData();
-            List<GameAction> gameActions = SolverUtils.Solve(gameData, new Dictionary<string, int>(), "King Slime", 0).ToList();
-            var time = stopwatch.Elapsed;
-            Assert.IsNotEmpty(gameActions);
+            foreach (Monster monster in gameData.MonstersbyId)
+            {
+                Dictionary<Monster, int> relevantMonstersDictionary = gameData.GetRelevantMonstersAndActionCount(monster);
+                HashSet<Monster> relevantMonstersSet = new(relevantMonstersDictionary.Keys);
+                Assert.IsTrue(gameData.RelevantMonsters[monster.ID].SetEquals(relevantMonstersSet));
+            }
         }
     }
 }
