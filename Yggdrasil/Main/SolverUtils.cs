@@ -17,12 +17,15 @@ namespace Yggdrasil.Main
         {
             HashSet<Synthesis>[] relevantSynths = gameData.SynthsByParent.Select(set => set.Where(synth => gameData.RelevantMonsters[targetMonster.ID].Contains(synth.Result)).ToHashSet()).ToArray();
             Monster[] scoutableMonsters = gameData.ScoutableMonsters[progressLevel].Intersect(gameData.RelevantMonsters[targetMonster.ID]).ToArray();
+            Dictionary<Monster, int> relevantMonsterCounts = gameData.GetRelevantMonstersAndActionCount(targetMonster);
 
-            HashSet<Inventory> visitedNodes = [rootNode.Inventory];
-            Queue<Node> queue = [];
-            queue.Enqueue(rootNode);
+            Dictionary<Inventory, int> visitedNodes = [];
+            visitedNodes[rootNode.Inventory] = 0;
 
-            while (queue.TryDequeue(out Node? currentNode))
+            PriorityQueue<Node, int> queue = new();
+            queue.Enqueue(rootNode, 0);
+
+            while (queue.TryDequeue(out Node? currentNode, out int actionCount))
             {
                 if (currentNode.Inventory[targetMonster.ID] > 0)
                 {
@@ -38,11 +41,12 @@ namespace Yggdrasil.Main
                             if (currentNode.Inventory[synthesis.Result.ID] < Math.Max(gameData.MaxCopies[synthesis.Result.ID], 1) &&
                                 currentNode.Inventory.TrySynthesize(synthesis) is Inventory newInventory)
                             {
-                                if (visitedNodes.Add(newInventory))
+                                int newActionCount = actionCount + relevantMonsterCounts[synthesis.Result];
+                                if (!visitedNodes.TryGetValue(newInventory, out int lastActionCount) || newActionCount < lastActionCount)
                                 {
                                     SynthAction synthAction = new(synthesis);
                                     Node newNode = new(newInventory, new(synthAction, currentNode));
-                                    queue.Enqueue(newNode);
+                                    queue.Enqueue(newNode, newActionCount);
                                 }
                             }
                         }
@@ -54,11 +58,12 @@ namespace Yggdrasil.Main
                     if (currentNode.Inventory[monster.ID] < Math.Max(gameData.MaxCopies[monster.ID], 1))
                     {
                         Inventory newInventory = currentNode.Inventory.Scout(monster);
-                        if (visitedNodes.Add(newInventory))
+                        int newActionCount = actionCount + relevantMonsterCounts[monster];
+                        if (!visitedNodes.TryGetValue(newInventory, out int lastActionCount) || newActionCount < lastActionCount)
                         {
                             ScoutAction scoutAction = new(monster);
                             Node newNode = new(newInventory, new(scoutAction, currentNode));
-                            queue.Enqueue(newNode);
+                            queue.Enqueue(newNode, newActionCount);
                         }
                     }
                 }

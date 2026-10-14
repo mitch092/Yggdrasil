@@ -109,6 +109,14 @@ namespace Tests
         }
 
         [TestMethod]
+        public void TestSolverBehemothSlime()
+        {
+            GameData gameData = GameDataUtils.GetGameData();
+            List<GameAction> gameActions = SolverUtils.Solve(gameData, new Dictionary<string, int>(), "Behemoth Slime", 0).ToList();
+            Assert.HasCount(5, gameActions);
+        }
+
+        [TestMethod]
         public void TestSolverBubbleSlime()
         {
             GameData gameData = GameDataUtils.GetGameData();
@@ -116,15 +124,15 @@ namespace Tests
             Assert.HasCount(7, gameActions);
         }
 
-        //[TestMethod]
-        //public void TestSolverKingSlime()
-        //{
-        //    Stopwatch stopwatch = Stopwatch.StartNew();
-        //    GameData gameData = GameDataUtils.GetGameData();
-        //    List<GameAction> gameActions = SolverUtils.Solve(gameData, new Dictionary<string, int>(), "King Slime", 0).ToList();
-        //    var time = stopwatch.Elapsed;
-        //    Assert.IsNotEmpty(gameActions);
-        //}
+        [TestMethod]
+        public void TestSolverKingSlime()
+        {
+            Stopwatch stopwatch = Stopwatch.StartNew();
+            GameData gameData = GameDataUtils.GetGameData();
+            List<GameAction> gameActions = SolverUtils.Solve(gameData, new Dictionary<string, int>(), "King Slime", 0).ToList();
+            var time = stopwatch.Elapsed;
+            Assert.IsNotEmpty(gameActions);
+        }
 
         [TestMethod]
         public void TestGetActionCountEstimate()
