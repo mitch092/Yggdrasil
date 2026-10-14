@@ -41,7 +41,8 @@ namespace Yggdrasil.Main
                             if (currentNode.Inventory[synthesis.Result.ID] < Math.Max(gameData.MaxCopies[synthesis.Result.ID], 1) &&
                                 currentNode.Inventory.TrySynthesize(synthesis) is Inventory newInventory)
                             {
-                                int newActionCount = actionCount + relevantMonsterCounts[synthesis.Result];
+                                int estimate = relevantMonsterCounts[synthesis.Result];
+                                int newActionCount = actionCount + estimate;
                                 if (!visitedNodes.TryGetValue(newInventory, out int lastActionCount) || newActionCount < lastActionCount)
                                 {
                                     SynthAction synthAction = new(synthesis);
@@ -58,13 +59,15 @@ namespace Yggdrasil.Main
                     if (currentNode.Inventory[monster.ID] < Math.Max(gameData.MaxCopies[monster.ID], 1))
                     {
                         Inventory newInventory = currentNode.Inventory.Scout(monster);
-                        int newActionCount = actionCount + relevantMonsterCounts[monster];
+                        int estimate = relevantMonsterCounts[monster];
+                        int newActionCount = actionCount + estimate;
                         if (!visitedNodes.TryGetValue(newInventory, out int lastActionCount) || newActionCount < lastActionCount)
                         {
                             ScoutAction scoutAction = new(monster);
                             Node newNode = new(newInventory, new(scoutAction, currentNode));
                             queue.Enqueue(newNode, newActionCount);
                         }
+
                     }
                 }
             }

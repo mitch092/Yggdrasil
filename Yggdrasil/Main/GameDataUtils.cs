@@ -444,5 +444,69 @@ namespace Yggdrasil.Main
             }
             return relevantMonsters;
         }
+
+        public static int? EstimateActions(this GameData gameData, Inventory inventory, Monster target, int progress)
+        {
+            HashSet<Monster> scoutableMonsters = gameData.ScoutableMonsters[progress];
+            HashSet<Monster> inventoryMonsters = gameData.MonstersbyId.Where(monster => inventory[monster.ID] > 0).ToHashSet();
+
+            int? Cost(Monster monster)
+            {
+                if (inventoryMonsters.Contains(monster))
+                {
+                    return 0;
+                }
+                else if (scoutableMonsters.Contains(monster))
+                {
+                    return 1;
+                }
+                else if (gameData.SynthsByResult[monster.ID].Count != 0)
+                {
+                    return gameData.SynthsByResult[monster.ID].Min(synth => synth.GetIngredients().Min(Cost) + 1);
+                }
+                else
+                {
+                    return null;
+                }
+            }
+
+            return Cost(target);
+        }
+
+        //public static int? EstimateActions2(this GameData gameData, Inventory inventory, Monster target, int progress)
+        //{
+
+
+        //    HashSet<Monster> relevantMonsters = [target];
+
+
+        //    Dictionary<Monster, int> monsterCosts = [];
+        //    monsterCosts[target] = 0;
+        //    Queue<Monster> queue = [];
+        //    queue.Enqueue(target);
+        //    while (queue.TryDequeue(out Monster currentMonster))
+        //    {
+        //        if (monsterCosts.TryGetValue(currentMonster, out int count))
+        //        {
+
+        //        }
+
+
+        //        else if (gameData.ScoutableMonsters[progress].Contains(currentMonster))
+        //        {
+        //            monsterCosts[currentMonster] = monsterCosts.GetValueOrDefault(currentMonster, 0) + 1;
+        //        }
+
+        //        foreach (Monster parent in gameData.DependenciesByResult[currentMonster.ID])
+        //        {
+        //            if (relevantMonsters.Add(parent))
+        //            {
+        //                queue.Enqueue((parent, actionCount + 1));
+        //            }
+        //        }
+
+        //    }
+        //    return -1;
+        //}
     }
 }

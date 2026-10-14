@@ -145,5 +145,15 @@ namespace Tests
                 Assert.IsTrue(gameData.RelevantMonsters[monster.ID].SetEquals(relevantMonstersSet));
             }
         }
+
+        [TestMethod]
+        public void TestEstimateCost()
+        {
+            GameData gameData = GameDataUtils.GetGameData();
+            Dictionary<string, int> nameInventory = [];
+            Inventory inventory = gameData.MonstersByName.FromNames(nameInventory).FromDict();
+            int? estimatedActions = gameData.EstimateActions(inventory, gameData.MonstersByName["Shell Slime"], 0);
+            Assert.IsNotNull(estimatedActions);
+        }
     }
 }
