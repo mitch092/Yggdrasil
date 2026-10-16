@@ -32,10 +32,8 @@ namespace Yggdrasil.Main
             PriorityQueue<(Node Node, int G), (int F, int NegativeG)> queue = new();
             queue.Enqueue((rootNode, 0), (rootH.Value, 0));
 
-            while (queue.TryDequeue(out var entry, out var _))
+            while (queue.TryDequeue(out var entry, out var _) && entry is (Node currentNode, int currentG))
             {
-                var currentNode = entry.Node;
-                var currentG = entry.G;
 
                 if (!bestG.TryGetValue(currentNode.Inventory, out int knownG) || currentG != knownG)
                 {
