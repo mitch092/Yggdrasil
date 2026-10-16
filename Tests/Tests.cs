@@ -1,4 +1,5 @@
-﻿using System.Collections.Frozen;
+﻿using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -127,8 +128,18 @@ namespace Tests
         [TestMethod]
         public void TestSolverKingSlime()
         {
+            Stopwatch watch = Stopwatch.StartNew();
             GameData gameData = GameDataUtils.GetGameData();
             List<GameAction> gameActions = SolverUtils.Solve(gameData, new Dictionary<string, int>(), "King Slime", 0).ToList();
+            TimeSpan time = watch.Elapsed;
+            Assert.HasCount(11, gameActions);
+        }
+
+        [TestMethod]
+        public void TestSolverCorvus()
+        {
+            GameData gameData = GameDataUtils.GetGameData();
+            List<GameAction> gameActions = SolverUtils.Solve(gameData, new Dictionary<string, int>(), "Corvus", 2).ToList();
             Assert.IsNotEmpty(gameActions);
         }
 
