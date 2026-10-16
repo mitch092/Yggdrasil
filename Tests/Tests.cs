@@ -138,7 +138,8 @@ namespace Tests
             GameData gameData = GameDataUtils.GetGameData();
             Dictionary<string, int> nameInventory = [];
             Inventory inventory = gameData.MonstersByName.FromNames(nameInventory).FromDict();
-            int? estimatedActions = gameData.EstimateActions(inventory, gameData.MonstersByName["Corvus"], 34);
+            Estimator estimator = new(gameData, gameData.MonstersByName["Corvus"], 34);
+            int? estimatedActions = estimator.EstimateActions(inventory);
             Assert.AreEqual(45, estimatedActions);
         }
     }

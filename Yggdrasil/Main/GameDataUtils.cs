@@ -423,88 +423,166 @@ namespace Yggdrasil.Main
             return inventory;
         }
 
-        public static int? EstimateActions(this GameData gameData, Inventory inventory, Monster target, int progress)
+
+
+        public sealed class Estimator
         {
-            HashSet<Monster> scoutableMonsters = gameData.ScoutableMonsters[progress];
-            HashSet<Monster> inventoryMonsters = gameData.MonstersbyId.Where(monster => inventory[monster.ID] > 0).ToHashSet();
+            private readonly Monster[] m_MonstersById;
+            private readonly int m_TargetId;
+            private readonly bool[] m_Scoutable;
 
+            // Precomputed recipe data.
+            private readonly int[] m_RecipeResults;
+            private readonly int[] m_RecipeIngredientGroupCounts;
+            private readonly (int RecipeId, int Count)[][] m_RecipesByIngredient;
+            private readonly int[] m_ZeroIngredientResults;
 
-            var final = new Dictionary<int, int>();
-            var best = new Dictionary<int, int>();
-            var queue = new PriorityQueue<int, int>();
+            // Reusable search buffers.
+            private readonly int[] m_BestCosts;
+            private readonly bool[] m_Finalized;
+            private readonly int[] m_Remaining;
+            private readonly int[] m_PartialSums;
+            private readonly PriorityQueue<int, int> m_Queue = new();
 
-            void Offer(int id, int cost) 
+            public Estimator(GameData gameData, Monster target, int progress)
             {
-                if (!final.ContainsKey(id) && (!best.TryGetValue(id, out int old) || cost < old)) 
-                {
-                    best[id] = cost;
-                    queue.Enqueue(id, cost);
-                }
-            }
+                m_MonstersById = gameData.MonstersbyId;
+                m_TargetId = target.ID;
 
-            var recipeResult = new List<int>();
-            var remaining = new List<int>();
-            var partialSum = new List<int>();
-            var usedBy = new Dictionary<int, List<(int recipe, int count)>>();
+                int monsterCount = m_MonstersById.Length;
 
-            for (int resultId = 0; resultId != gameData.SynthsByResult.Length; ++resultId) 
-            {
-                HashSet<Synthesis> recipes = gameData.SynthsByResult[resultId];
-                foreach (Synthesis recipe in recipes) 
+                // Precompute scoutability by dense monster ID.
+                m_Scoutable = new bool[monsterCount];
+
+                foreach (Monster monster in gameData.ScoutableMonsters[progress])
+                    m_Scoutable[monster.ID] = true;
+
+                var recipeResults = new List<int>();
+                var ingredientGroupCounts = new List<int>();
+                var zeroIngredientResults = new List<int>();
+
+                var recipesByIngredient =
+                    new List<(int RecipeId, int Count)>?[monsterCount];
+
+                // Expand the existing recipes into compact indexed data.
+                for (int resultId = 0;
+                     resultId < gameData.SynthsByResult.Length;
+                     resultId++)
                 {
-                    int r = recipeResult.Count;
-                    var groups = recipe.GetIngredients().GroupBy(i => i.ID).Select(g => (id: g.Key, count: g.Count())).ToList();
-                    recipeResult.Add(resultId);
-                    remaining.Add(groups.Count);
-                    partialSum.Add(0);
-                    foreach (var (id, count) in groups) 
+                    foreach (Synthesis synthesis in gameData.SynthsByResult[resultId])
                     {
-                        if (!usedBy.TryGetValue(id, out var list)) 
+                        var groups = synthesis.GetIngredients()
+                            .GroupBy(ingredient => ingredient.ID)
+                            .Select(group => (
+                                Id: group.Key,
+                                Count: group.Count()))
+                            .ToArray();
+
+                        int recipeId = recipeResults.Count;
+
+                        recipeResults.Add(resultId);
+                        ingredientGroupCounts.Add(groups.Length);
+
+                        if (groups.Length == 0)
+                            zeroIngredientResults.Add(resultId);
+
+                        foreach (var (id, count) in groups)
                         {
-                            usedBy[id] = list = new List<(int, int)>();
+                            (recipesByIngredient[id] ??= [])
+                                .Add((recipeId, count));
                         }
-                        list.Add((r, count));
-                    }
-                    if (groups.Count == 0) 
-                    {
-                        Offer(resultId, 1);
                     }
                 }
-            }
 
-            foreach (var item in scoutableMonsters) 
-            {
-                Offer(item.ID, 1);
-            }
-            foreach (var item in inventoryMonsters)
-            {
-                Offer(item.ID, 0);
-            }
+                m_RecipeResults = recipeResults.ToArray();
+                m_RecipeIngredientGroupCounts = ingredientGroupCounts.ToArray();
+                m_ZeroIngredientResults = zeroIngredientResults.ToArray();
 
-            while (queue.TryDequeue(out int id, out int cost)) 
-            {
-                if (!final.ContainsKey(id)) 
+                m_RecipesByIngredient = new (int RecipeId, int Count)[monsterCount][];
+
+                for (int i = 0; i < monsterCount; i++)
                 {
-                    final[id] = cost;
-                    if (id == target.ID) 
+                    m_RecipesByIngredient[i] =
+                        recipesByIngredient[i]?.ToArray() ?? [];
+                }
+
+                // Allocate reusable search state once.
+                m_BestCosts = new int[monsterCount];
+                m_Finalized = new bool[monsterCount];
+
+                m_Remaining = new int[m_RecipeResults.Length];
+                m_PartialSums = new int[m_RecipeResults.Length];
+            }
+
+            public int? EstimateActions(Inventory inventory)
+            {
+                Array.Fill(m_BestCosts, int.MaxValue);
+                Array.Clear(m_Finalized);
+
+                Array.Copy(
+                    m_RecipeIngredientGroupCounts,
+                    m_Remaining,
+                    m_Remaining.Length);
+
+                Array.Clear(m_PartialSums);
+                m_Queue.Clear();
+
+                void Offer(int id, int cost)
+                {
+                    if (!m_Finalized[id] && cost < m_BestCosts[id])
                     {
+                        m_BestCosts[id] = cost;
+                        m_Queue.Enqueue(id, cost);
+                    }
+                }
+
+                // Recipes with no ingredients can produce their result
+                // with one fusion action.
+                foreach (int resultId in m_ZeroIngredientResults)
+                    Offer(resultId, 1);
+
+                // Scoutable monsters cost one action.
+                for (int id = 0; id < m_Scoutable.Length; id++)
+                {
+                    if (m_Scoutable[id])
+                        Offer(id, 1);
+                }
+
+                // Monsters already in inventory cost zero additional actions.
+                foreach (Monster monster in m_MonstersById)
+                {
+                    if (inventory[monster.ID] > 0)
+                        Offer(monster.ID, 0);
+                }
+
+                while (m_Queue.TryDequeue(out int id, out int cost))
+                {
+                    // Ignore stale queue entries.
+                    if (cost != m_BestCosts[id] || m_Finalized[id])
+                        continue;
+
+                    m_Finalized[id] = true;
+
+                    if (id == m_TargetId)
                         return cost;
-                    }
-                    if (usedBy.TryGetValue(id, out var users)) 
+
+                    foreach (var (recipeId, ingredientCount)
+                             in m_RecipesByIngredient[id])
                     {
-                        foreach (var (r, count) in users) 
+                        m_PartialSums[recipeId] += cost * ingredientCount;
+
+                        if (--m_Remaining[recipeId] == 0)
                         {
-                            partialSum[r] += cost * count;
-                            if (--remaining[r] == 0) 
-                            {
-                                Offer(recipeResult[r], partialSum[r] + 1);
-                            }
+                            int resultId = m_RecipeResults[recipeId];
+                            int candidateCost = m_PartialSums[recipeId] + 1;
+
+                            Offer(resultId, candidateCost);
                         }
                     }
                 }
-            }
 
-            return null;
+                return null;
+            }
         }
     }
 }

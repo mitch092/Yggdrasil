@@ -17,6 +17,7 @@ namespace Yggdrasil.Main
         {
             HashSet<Synthesis>[] relevantSynths = gameData.SynthsByParent.Select(set => set.Where(synth => gameData.RelevantMonsters[targetMonster.ID].Contains(synth.Result)).ToHashSet()).ToArray();
             Monster[] scoutableMonsters = gameData.ScoutableMonsters[progressLevel].Intersect(gameData.RelevantMonsters[targetMonster.ID]).ToArray();
+            Estimator estimator = new(gameData, targetMonster, progressLevel);
 
             Dictionary<Inventory, int> visitedNodes = [];
             visitedNodes[rootNode.Inventory] = 0;
@@ -40,7 +41,7 @@ namespace Yggdrasil.Main
                             if (currentNode.Inventory[synthesis.Result.ID] < Math.Max(gameData.MaxCopies[synthesis.Result.ID], 1) &&
                                 currentNode.Inventory.TrySynthesize(synthesis) is Inventory newInventory)
                             {
-                                int? estimate = gameData.EstimateActions(newInventory, targetMonster, progressLevel);
+                                int? estimate = estimator.EstimateActions(newInventory);
                                 if (estimate != null) 
                                 {
                                     int newActionCount = actionCount + estimate.Value;
@@ -61,7 +62,7 @@ namespace Yggdrasil.Main
                     if (currentNode.Inventory[monster.ID] < Math.Max(gameData.MaxCopies[monster.ID], 1))
                     {
                         Inventory newInventory = currentNode.Inventory.Scout(monster);
-                        int? estimate = gameData.EstimateActions(newInventory, targetMonster, progressLevel);
+                        int? estimate = estimator.EstimateActions(newInventory);
                         if (estimate != null) 
                         {
                             int newActionCount = actionCount + estimate.Value;
