@@ -17,7 +17,6 @@ namespace Yggdrasil.Main
         {
             HashSet<Synthesis>[] relevantSynths = gameData.SynthsByParent.Select(set => set.Where(synth => gameData.RelevantMonsters[targetMonster.ID].Contains(synth.Result)).ToHashSet()).ToArray();
             Monster[] scoutableMonsters = gameData.ScoutableMonsters[progressLevel].Intersect(gameData.RelevantMonsters[targetMonster.ID]).ToArray();
-            Dictionary<Monster, int> relevantMonsterCounts = gameData.GetRelevantMonstersAndActionCount(targetMonster);
 
             Dictionary<Inventory, int> visitedNodes = [];
             visitedNodes[rootNode.Inventory] = 0;
@@ -41,14 +40,17 @@ namespace Yggdrasil.Main
                             if (currentNode.Inventory[synthesis.Result.ID] < Math.Max(gameData.MaxCopies[synthesis.Result.ID], 1) &&
                                 currentNode.Inventory.TrySynthesize(synthesis) is Inventory newInventory)
                             {
-                                int estimate = relevantMonsterCounts[synthesis.Result];
-                                int newActionCount = actionCount + estimate;
-                                if (!visitedNodes.TryGetValue(newInventory, out int lastActionCount) || newActionCount < lastActionCount)
+                                int? estimate = gameData.EstimateActions(newInventory, targetMonster, progressLevel);
+                                if (estimate != null) 
                                 {
-                                    SynthAction synthAction = new(synthesis);
-                                    Node newNode = new(newInventory, new(synthAction, currentNode));
-                                    queue.Enqueue(newNode, newActionCount);
-                                }
+                                    int newActionCount = actionCount + estimate.Value;
+                                    if (!visitedNodes.TryGetValue(newInventory, out int lastActionCount) || newActionCount < lastActionCount)
+                                    {
+                                        SynthAction synthAction = new(synthesis);
+                                        Node newNode = new(newInventory, new(synthAction, currentNode));
+                                        queue.Enqueue(newNode, newActionCount);
+                                    }
+                                }                                
                             }
                         }
                     }
@@ -59,15 +61,17 @@ namespace Yggdrasil.Main
                     if (currentNode.Inventory[monster.ID] < Math.Max(gameData.MaxCopies[monster.ID], 1))
                     {
                         Inventory newInventory = currentNode.Inventory.Scout(monster);
-                        int estimate = relevantMonsterCounts[monster];
-                        int newActionCount = actionCount + estimate;
-                        if (!visitedNodes.TryGetValue(newInventory, out int lastActionCount) || newActionCount < lastActionCount)
+                        int? estimate = gameData.EstimateActions(newInventory, targetMonster, progressLevel);
+                        if (estimate != null) 
                         {
-                            ScoutAction scoutAction = new(monster);
-                            Node newNode = new(newInventory, new(scoutAction, currentNode));
-                            queue.Enqueue(newNode, newActionCount);
-                        }
-
+                            int newActionCount = actionCount + estimate.Value;
+                            if (!visitedNodes.TryGetValue(newInventory, out int lastActionCount) || newActionCount < lastActionCount)
+                            {
+                                ScoutAction scoutAction = new(monster);
+                                Node newNode = new(newInventory, new(scoutAction, currentNode));
+                                queue.Enqueue(newNode, newActionCount);
+                            }
+                        }                      
                     }
                 }
             }

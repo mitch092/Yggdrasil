@@ -127,23 +127,9 @@ namespace Tests
         [TestMethod]
         public void TestSolverKingSlime()
         {
-            Stopwatch stopwatch = Stopwatch.StartNew();
             GameData gameData = GameDataUtils.GetGameData();
             List<GameAction> gameActions = SolverUtils.Solve(gameData, new Dictionary<string, int>(), "King Slime", 0).ToList();
-            var time = stopwatch.Elapsed;
             Assert.IsNotEmpty(gameActions);
-        }
-
-        [TestMethod]
-        public void TestGetActionCountEstimate()
-        {
-            GameData gameData = GameDataUtils.GetGameData();
-            foreach (Monster monster in gameData.MonstersbyId)
-            {
-                Dictionary<Monster, int> relevantMonstersDictionary = gameData.GetRelevantMonstersAndActionCount(monster);
-                HashSet<Monster> relevantMonstersSet = new(relevantMonstersDictionary.Keys);
-                Assert.IsTrue(gameData.RelevantMonsters[monster.ID].SetEquals(relevantMonstersSet));
-            }
         }
 
         [TestMethod]
@@ -152,8 +138,8 @@ namespace Tests
             GameData gameData = GameDataUtils.GetGameData();
             Dictionary<string, int> nameInventory = [];
             Inventory inventory = gameData.MonstersByName.FromNames(nameInventory).FromDict();
-            int? estimatedActions = gameData.EstimateActions3(inventory, gameData.MonstersByName["Corvus"], 34);
-            Assert.IsNotNull(estimatedActions);
+            int? estimatedActions = gameData.EstimateActions(inventory, gameData.MonstersByName["Corvus"], 34);
+            Assert.AreEqual(45, estimatedActions);
         }
     }
 }
