@@ -17,22 +17,37 @@ namespace Yggdrasil.Main
         {
             HashSet<Synthesis>[] relevantSynths = gameData.SynthsByParent.Select(set => set.Where(synth => gameData.RelevantMonsters[targetMonster.ID].Contains(synth.Result)).ToHashSet()).ToArray();
             Monster[] scoutableMonsters = gameData.ScoutableMonsters[progressLevel].Intersect(gameData.RelevantMonsters[targetMonster.ID]).ToArray();
+            Monster[] relevantMonsters = gameData.RelevantMonsters[targetMonster.ID].ToArray();
             Estimator estimator = new(gameData, targetMonster, progressLevel);
 
-            Dictionary<Inventory, int> visitedNodes = [];
-            visitedNodes[rootNode.Inventory] = 0;
+            Dictionary<Inventory, int> bestG = [];
+            bestG[rootNode.Inventory] = 0;
 
-            PriorityQueue<Node, int> queue = new();
-            queue.Enqueue(rootNode, 0);
-
-            while (queue.TryDequeue(out Node? currentNode, out int actionCount))
+            int? rootH = estimator.EstimateActions(rootNode.Inventory);
+            if (rootH == null)
             {
+                return null;
+            }
+
+            PriorityQueue<(Node Node, int G), (int F, int NegativeG)> queue = new();
+            queue.Enqueue((rootNode, 0), (rootH.Value, 0));
+
+            while (queue.TryDequeue(out var entry, out var _))
+            {
+                var currentNode = entry.Node;
+                var currentG = entry.G;
+
+                if (!bestG.TryGetValue(currentNode.Inventory, out int knownG) || currentG != knownG)
+                {
+                    continue;
+                }
+
                 if (currentNode.Inventory[targetMonster.ID] > 0)
                 {
                     return currentNode;
                 }
 
-                foreach (Monster monster in gameData.RelevantMonsters[targetMonster.ID])
+                foreach (Monster monster in relevantMonsters)
                 {
                     if (currentNode.Inventory[monster.ID] > 0)
                     {
@@ -41,17 +56,15 @@ namespace Yggdrasil.Main
                             if (currentNode.Inventory[synthesis.Result.ID] < Math.Max(gameData.MaxCopies[synthesis.Result.ID], 1) &&
                                 currentNode.Inventory.TrySynthesize(synthesis) is Inventory newInventory)
                             {
-                                int? estimate = estimator.EstimateActions(newInventory);
-                                if (estimate != null) 
+                                int newG = currentG + 1;
+                                if ((!bestG.TryGetValue(newInventory, out int lastG) || newG < lastG) && estimator.EstimateActions(newInventory) is int h)
                                 {
-                                    int newActionCount = actionCount + estimate.Value;
-                                    if (!visitedNodes.TryGetValue(newInventory, out int lastActionCount) || newActionCount < lastActionCount)
-                                    {
-                                        SynthAction synthAction = new(synthesis);
-                                        Node newNode = new(newInventory, new(synthAction, currentNode));
-                                        queue.Enqueue(newNode, newActionCount);
-                                    }
-                                }                                
+                                    bestG[newInventory] = newG;
+                                    SynthAction synthAction = new(synthesis);
+                                    Node newNode = new(newInventory, new(synthAction, currentNode));
+                                    int f = newG + h;
+                                    queue.Enqueue((newNode, newG), (f, -newG));
+                                }
                             }
                         }
                     }
@@ -62,22 +75,20 @@ namespace Yggdrasil.Main
                     if (currentNode.Inventory[monster.ID] < Math.Max(gameData.MaxCopies[monster.ID], 1))
                     {
                         Inventory newInventory = currentNode.Inventory.Scout(monster);
-                        int? estimate = estimator.EstimateActions(newInventory);
-                        if (estimate != null) 
+                        int newG = currentG + 1;
+                        if ((!bestG.TryGetValue(newInventory, out int lastG) || newG < lastG) && estimator.EstimateActions(newInventory) is int h)
                         {
-                            int newActionCount = actionCount + estimate.Value;
-                            if (!visitedNodes.TryGetValue(newInventory, out int lastActionCount) || newActionCount < lastActionCount)
-                            {
-                                ScoutAction scoutAction = new(monster);
-                                Node newNode = new(newInventory, new(scoutAction, currentNode));
-                                queue.Enqueue(newNode, newActionCount);
-                            }
-                        }                      
+                            bestG[newInventory] = newG;
+                            ScoutAction scoutAction = new(monster);
+                            Node newNode = new(newInventory, new(scoutAction, currentNode));
+                            int f = newG + h;
+                            queue.Enqueue((newNode, newG), (f, -newG));
+                        }
                     }
                 }
             }
 
-            return default;
+            return null;
         }
 
         public static IEnumerable<GameAction> Solve(GameData gameData, Dictionary<string, int> nameInventory, string targetMonsterName, int progressLevel)
