@@ -447,6 +447,23 @@ namespace Yggdrasil.Main
             return relevantMonsters;
         }
 
+        public static int? SumNull(this IEnumerable<int?> ints) 
+        {
+            int sum = 0;
+            foreach (int? val in ints) 
+            {
+                if (val != null)
+                {
+                    sum += val.Value;
+                }
+                else 
+                {
+                    return null;
+                }
+            }
+            return sum;
+        }
+
         public static int? EstimateActions(this GameData gameData, Inventory inventory, Monster target, int progress)
         {
             HashSet<Monster> scoutableMonsters = gameData.ScoutableMonsters[progress];
@@ -464,7 +481,7 @@ namespace Yggdrasil.Main
                 }
                 else if (gameData.SynthsByResult[monster.ID].Count != 0)
                 {
-                    return gameData.SynthsByResult[monster.ID].Min(synth => synth.GetIngredients().Sum(Cost) + 1);
+                    return gameData.SynthsByResult[monster.ID].Min(synth => synth.GetIngredients().Select(Cost).Append(1).SumNull());
                 }
                 else
                 {
