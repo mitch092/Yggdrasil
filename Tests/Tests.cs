@@ -152,7 +152,7 @@ namespace Tests
             GameData gameData = GameDataUtils.GetGameData();
             Dictionary<string, int> nameInventory = [];
             Inventory inventory = gameData.MonstersByName.FromNames(nameInventory).FromDict();
-            int? estimatedActions = gameData.EstimateActions3(inventory, gameData.MonstersByName["The Dragonlord"], 0);
+            int? estimatedActions = gameData.EstimateActions3(inventory, gameData.MonstersByName["The Dragonlord"], 2);
             Assert.IsNotNull(estimatedActions);
         }
     }
