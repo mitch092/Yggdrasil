@@ -464,68 +464,131 @@ namespace Yggdrasil.Main
             return sum;
         }
 
+        public static void Offer(this Dictionary<Monster, int> costs, Monster monster, int? cost) 
+        {
+            if (cost != null && (!costs.TryGetValue(monster, out int prevCost) || cost < prevCost)) 
+            {
+                costs[monster] = cost.Value;
+            }
+        }
+
         public static int? EstimateActions(this GameData gameData, Inventory inventory, Monster target, int progress)
         {
             HashSet<Monster> scoutableMonsters = gameData.ScoutableMonsters[progress];
             HashSet<Monster> inventoryMonsters = gameData.MonstersbyId.Where(monster => inventory[monster.ID] > 0).ToHashSet();
 
+
+            Stack<Synthesis>[] synthsByResult = gameData.SynthsByResult.Select(set => new Stack<Synthesis>(set.ToList())).ToArray();
+            Dictionary<Monster, int> costs = [];
             int? Cost(Monster monster)
             {
                 if (inventoryMonsters.Contains(monster))
                 {
-                    return 0;
+                    costs.Offer(monster, 0);
                 }
                 else if (scoutableMonsters.Contains(monster))
                 {
-                    return 1;
+                    costs.Offer(monster, 1);
                 }
-                else if (gameData.SynthsByResult[monster.ID].Count != 0)
+                else if (synthsByResult[monster.ID].Count != 0)
                 {
-                    return gameData.SynthsByResult[monster.ID].Min(synth => synth.GetIngredients().Select(Cost).Append(1).SumNull());
+                    List<int?> costList = [];
+
+                    while (synthsByResult[monster.ID].TryPop(out Synthesis? synth)) 
+                    {
+                        costList.Add(synth.GetIngredients().Select(Cost).Append(1).SumNull());
+                    }
+
+                    costs.Offer(monster, costList.Min());
                 }
-                else
-                {
-                    return null;
-                }
+                return costs.TryGetValue(monster, out int finalCost) ? finalCost : null;
             }
 
             return Cost(target);
         }
 
-        //public static int? EstimateActions2(this GameData gameData, Inventory inventory, Monster target, int progress)
-        //{
+        public static int? EstimateActions3(this GameData gameData, Inventory inventory, Monster target, int progress)
+        {
+            HashSet<Monster> scoutableMonsters = gameData.ScoutableMonsters[progress];
+            HashSet<Monster> inventoryMonsters = gameData.MonstersbyId.Where(monster => inventory[monster.ID] > 0).ToHashSet();
 
 
-        //    HashSet<Monster> relevantMonsters = [target];
+            var final = new Dictionary<int, int>();
+            var best = new Dictionary<int, int>();
+            var queue = new PriorityQueue<int, int>();
 
+            void Offer(int id, int cost) 
+            {
+                if (!final.ContainsKey(id) && (!best.TryGetValue(id, out int old) || cost < old)) 
+                {
+                    best[id] = cost;
+                    queue.Enqueue(id, cost);
+                }
+            }
 
-        //    Dictionary<Monster, int> monsterCosts = [];
-        //    monsterCosts[target] = 0;
-        //    Queue<Monster> queue = [];
-        //    queue.Enqueue(target);
-        //    while (queue.TryDequeue(out Monster currentMonster))
-        //    {
-        //        if (monsterCosts.TryGetValue(currentMonster, out int count))
-        //        {
+            var recipeResult = new List<int>();
+            var remaining = new List<int>();
+            var partialSum = new List<int>();
+            var usedBy = new Dictionary<int, List<(int recipe, int count)>>();
 
-        //        }
+            for (int resultId = 0; resultId != gameData.SynthsByResult.Length; ++resultId) 
+            {
+                HashSet<Synthesis> recipes = gameData.SynthsByResult[resultId];
+                foreach (Synthesis recipe in recipes) 
+                {
+                    int r = recipeResult.Count;
+                    var groups = recipe.GetIngredients().GroupBy(i => i.ID).Select(g => (id: g.Key, count: g.Count())).ToList();
+                    recipeResult.Add(resultId);
+                    remaining.Add(groups.Count);
+                    partialSum.Add(0);
+                    foreach (var (id, count) in groups) 
+                    {
+                        if (!usedBy.TryGetValue(id, out var list)) 
+                        {
+                            usedBy[id] = list = new List<(int, int)>();
+                        }
+                        list.Add((r, count));
+                    }
+                    if (groups.Count == 0) 
+                    {
+                        Offer(resultId, 1);
+                    }
+                }
+            }
 
+            foreach (var item in scoutableMonsters) 
+            {
+                Offer(item.ID, 1);
+            }
+            foreach (var item in inventoryMonsters)
+            {
+                Offer(item.ID, 0);
+            }
 
-        //        else if (gameData.ScoutableMonsters[progress].Contains(currentMonster))
-        //        {
-        //            monsterCosts[currentMonster] = monsterCosts.GetValueOrDefault(currentMonster, 0) + 1;
-        //        }
+            while (queue.TryDequeue(out int id, out int cost)) 
+            {
+                if (!final.ContainsKey(id)) 
+                {
+                    final[id] = cost;
+                    if (id == target.ID) 
+                    {
+                        return cost;
+                    }
+                    if (usedBy.TryGetValue(id, out var users)) 
+                    {
+                        foreach (var (r, count) in users) 
+                        {
+                            partialSum[r] += cost * count;
+                            if (--remaining[r] == 0) 
+                            {
+                                Offer(recipeResult[r], partialSum[r] + 1);
+                            }
+                        }
+                    }
+                }
+            }
 
-        //        foreach (Monster parent in gameData.DependenciesByResult[currentMonster.ID])
-        //        {
-        //            if (relevantMonsters.Add(parent))
-        //            {
-        //                queue.Enqueue((parent, actionCount + 1));
-        //            }
-        //        }
-
-        //    }
-        //    return -1;
-        //}
+            return null;
+        }
     }
 }
