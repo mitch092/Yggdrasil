@@ -69,7 +69,7 @@ namespace Yggdrasil.Main
                     }
                 }
 
-                if (synthsCreated) 
+                if (synthsCreated)
                 {
                     continue;
                 }
@@ -95,24 +95,22 @@ namespace Yggdrasil.Main
             return null;
         }
 
-        public static IEnumerable<GameAction> Solve(GameData gameData, Dictionary<string, int> nameInventory, string targetMonsterName, int progressLevel)
+        public static List<GameAction> Solve(GameData gameData, Dictionary<string, int> nameInventory, string targetMonsterName, int progressLevel)
         {
+            List<GameAction> actions = [];
             if (gameData.MonstersByName.TryGetValue(targetMonsterName, out Monster? targetMonster))
             {
                 Inventory inventory = gameData.MonstersByName.FromNames(nameInventory).FromDict();
                 Node rootNode = new(inventory, null);
                 Node? targetNode = Solve(gameData, rootNode, targetMonster, progressLevel);
-                Stack<GameAction> stack = [];
                 while (targetNode?.History is (GameAction gameAction, Node previous))
                 {
-                    stack.Push(gameAction);
+                    actions.Add(gameAction);
                     targetNode = previous;
                 }
-                while (stack.TryPop(out GameAction? gameAction))
-                {
-                    yield return gameAction;
-                }
+                actions.Reverse();
             }
+            return actions;
         }
     }
 }
