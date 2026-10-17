@@ -106,7 +106,10 @@ namespace Yggdrasil.Main
 
             // Array of size 35.
             // Given the LocationProgress ID, returns all Monsters that can be scouted at that point in the game.
-            HashSet<Monster>[] ScoutableMonsters);
+            HashSet<Monster>[] ScoutableMonsters,
+            
+            // Egg only monsters
+            HashSet<Monster> EggOnlyMonsters);
 
         public static IEnumerable<Monster> ToMonsters(this IEnumerable<MonsterJson> monstersJson)
         {
@@ -380,6 +383,12 @@ namespace Yggdrasil.Main
             return scoutableMonsters.ToArray();
         }
 
+        public static HashSet<Monster> GetEggOnlyMonsters(Monster[] monstersById, HashSet<Monster>[] scoutableMonsters, HashSet<Synthesis>[] synthsByResult) =>
+            monstersById
+            .Where(monster => !scoutableMonsters.Last().Contains(monster))
+            .Where(monster => synthsByResult[monster.ID].Count == 0)
+            .ToHashSet();
+
         public static GameData GetGameData(
             IEnumerable<MonsterLocationJson> monsterLocationsJson,
             IEnumerable<SynthesisJson> synthesesJson,
@@ -400,8 +409,9 @@ namespace Yggdrasil.Main
 
             HashSet<Monster>[] monstersPerLocation = GetMonstersPerLocation(monstersByName, locationProgressionsJson, monsterLocationsJson);
             HashSet<Monster>[] scoutableMonsters = monstersPerLocation.GetScoutableMonsters();
+            HashSet<Monster> eggOnlyMonsters = GetEggOnlyMonsters(monstersById, scoutableMonsters, synthsByResult);
 
-            return new GameData(monstersById, monstersByName, synthsById, synthsByResult, synthsByParent, dependenciesByResult, relevantMonsters, maxCopies, scoutableMonsters);
+            return new GameData(monstersById, monstersByName, synthsById, synthsByResult, synthsByParent, dependenciesByResult, relevantMonsters, maxCopies, scoutableMonsters, eggOnlyMonsters);
         }
 
         public static GameData GetGameData() => GameDataUtils.GetGameData(
@@ -421,9 +431,15 @@ namespace Yggdrasil.Main
                 }
             }
             return inventory;
-        }
+        }        
 
-
+        public static HashSet<Monster> GetUnobtainableMonsters(this GameData gameData, Inventory inventory, Monster target, int progress) =>
+            gameData.RelevantMonsters[target.ID]
+            .Where(monster => inventory[monster.ID] == 0)
+            .Where(monster => !gameData.ScoutableMonsters[progress].Contains(monster))
+            .Where(monster => gameData.SynthsByResult[monster.ID].Count == 0)
+            .Where(monster => !gameData.EggOnlyMonsters.Contains(monster))
+            .ToHashSet();
 
         public sealed class Estimator
         {
