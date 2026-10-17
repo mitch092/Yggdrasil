@@ -44,7 +44,7 @@ namespace Yggdrasil.Main
                 {
                     return currentNode;
                 }
-
+                bool synthsCreated = false;
                 foreach (Monster monster in relevantMonsters)
                 {
                     if (currentNode.Inventory[monster.ID] > 0)
@@ -62,10 +62,16 @@ namespace Yggdrasil.Main
                                     Node newNode = new(newInventory, new(synthAction, currentNode));
                                     int f = newG + h;
                                     queue.Enqueue((newNode, newG), (f, -newG));
+                                    synthsCreated = true;
                                 }
                             }
                         }
                     }
+                }
+
+                if (synthsCreated) 
+                {
+                    continue;
                 }
 
                 foreach (Monster monster in scoutableMonsters)
