@@ -27590,6 +27590,9 @@ namespace Yggdrasil.Main
         /// If an egg only monster is required to make targetMonster, then the list of actions should contain as few GetEggActions as possible.
         /// If a special monster is required to make targetMonster, then the list of actions should contain as few GetSpecialActions as possible.
         /// The actions should be ordered such that SynthActions are done as early as possible.
+        /// If the targetMonster is already in the inventory, returns an empty list.
+        /// If the targetMonster cannot be created at the current progressLevel, also returns an empty list. 
+        /// An example of this: Metal King Slime cannot be made early game as Metal Slimes cannot be scouted at progressLevel 0.
         /// </summary>
         /// <param name="gameData">A record containing pre-computed data structures designed to make this Solve method fast.</param>
         /// <param name="inventory">Contains the monsters the player currently has. I.e. 2 King Slimes, 1 Slime, 3 Platypunks</param>
