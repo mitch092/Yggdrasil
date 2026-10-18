@@ -27032,14 +27032,14 @@ namespace Yggdrasil.Main
             // Given the LocationProgress ID, returns all Monsters that can be scouted at that point in the game.
             HashSet<Monster>[] ScoutableMonsters,
 
-             // Array of size 35.
-             // Given the LocationProgress ID, returns all Monsters that can only be acquired from eggs at that point in the game.
-             // There are only 18 egg only monsters in the game, most are available at progression level 11.
-             HashSet<Monster>[] EggOnlyMonsters,
+            // Array of size 35.
+            // Given the LocationProgress ID, returns all Monsters that can only be acquired from eggs at that point in the game.
+            // There are only 18 egg only monsters in the game, most are available at progression level 11.
+            HashSet<Monster>[] EggOnlyMonsters,
 
-             // Set of all Monsters that are not obtained through scouting, synthesizing, or eggs.
-             // Only one Monster is in this set: Fuzzy. It is obtained after getting 300 different monsters in the game.
-             HashSet<Monster> SpeciallyObtainMonsters);
+            // Set of all Monsters that are not obtained through scouting, synthesizing, or eggs.
+            // Only one Monster is in this set: Fuzzy. It is obtained after getting 300 different monsters in the game.
+            HashSet<Monster> SpeciallyObtainMonsters);
 
         /// <summary>
         /// Takes the raw MonsterJson data and turns it into the main Monster record.
@@ -27597,7 +27597,7 @@ namespace Yggdrasil.Main
         /// <param name="progressLevel">Contains an int between 0 and 34 inclusive, that represents the current progress level in the game.</param>
         /// <returns></returns>
         /// <exception cref="NotImplementedException"></exception>
-        public static List<GameAction> Solve(GameData gameData, Dictionary<Monster, int> inventory, Monster targetMonster, int progressLevel) 
+        public static List<GameAction> Solve(GameData gameData, Dictionary<Monster, int> inventory, Monster targetMonster, int progressLevel)
         {
             throw new NotImplementedException();
         }
