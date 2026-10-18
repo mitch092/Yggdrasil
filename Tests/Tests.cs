@@ -111,7 +111,8 @@ namespace Tests
             Assert.HasCount(526, gamedata.RelevantMonsters);
             Assert.HasCount(526, gamedata.MaxCopies);
             Assert.HasCount(35, gamedata.ScoutableMonsters);
-            Assert.HasCount(20, gamedata.EggOnlyMonsters);
+            Assert.HasCount(35, gamedata.EggOnlyMonsters);
+            Assert.HasCount(1, gamedata.SpeciallyObtainMonsters);
         }
 
         [TestMethod]
@@ -165,16 +166,6 @@ namespace Tests
             Estimator estimator = new(gameData, gameData.MonstersByName["Corvus"], 34);
             int? estimatedActions = estimator.EstimateActions(inventory);
             Assert.AreEqual(45, estimatedActions);
-        }
-
-        [TestMethod]
-        public void TestGetUnobtainableMonsters()
-        {
-            GameData gameData = GameDataUtils.GetGameData();
-            Dictionary<string, int> nameInventory = [];
-            Inventory inventory = gameData.MonstersByName.FromNames(nameInventory).FromDict();
-            HashSet<Monster> unobtainable = gameData.GetUnobtainableMonsters(inventory, gameData.MonstersByName["Corvus"], 0);
-            Assert.HasCount(1, unobtainable);
         }
     }
 }

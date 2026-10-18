@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Yggdrasil.Json;
+using static Yggdrasil.Json.EggGradeUnlockJsonUtils;
+using static Yggdrasil.Json.EggTypeJsonUtils;
 using static Yggdrasil.Json.LocationProgressionJsonUtils;
 using static Yggdrasil.Json.MonsterJsonUtils;
 using static Yggdrasil.Json.MonsterLocationsJsonUtils;
@@ -107,13 +109,17 @@ namespace Yggdrasil.Main
             // Array of size 35.
             // Given the LocationProgress ID, returns all Monsters that can be scouted at that point in the game.
             HashSet<Monster>[] ScoutableMonsters,
-            
-            // Egg only monsters
-            HashSet<Monster> EggOnlyMonsters);
+
+             // Array of size 35.
+             // Given the LocationProgress ID, returns all Monsters that can only be acquired from eggs at that point in the game.
+             HashSet<Monster>[] EggOnlyMonsters,
+             
+             // Set of all Monsters that are not obtained through scouting, synthesizing, or eggs.
+             HashSet<Monster> SpeciallyObtainMonsters);
 
         // Array of size 35.
         // Given the LocationProgress ID, returns all Monsters that can only be acquired from eggs at that point in the game.
-       // HashSet<Monster>[] EggOnlyMonsters
+        // HashSet<Monster>[] EggOnlyMonsters
 
         // Set of all Monsters that cannot be scouted, synthesized or acquired from eggs.
         //HashSet<Monster> SpecialMonsters)
@@ -378,29 +384,73 @@ namespace Yggdrasil.Main
             return monstersByLocation.OrderBy(tuple => tuple.Key.UnlockOrder).Select(tuple => tuple.Value).ToArray();
         }
 
-        public static HashSet<Monster>[] GetScoutableMonsters(this IEnumerable<HashSet<Monster>> monstersPerLocation)
+        public static HashSet<Monster>[] UnionSets(this IEnumerable<HashSet<Monster>> monsterSets)
         {
-            List<HashSet<Monster>> scoutableMonsters = [];
-            foreach (HashSet<Monster> monsterLocation in monstersPerLocation)
+            List<HashSet<Monster>> unionedSets = [];
+            foreach (HashSet<Monster> monsterSet in monsterSets)
             {
-                HashSet<Monster> latestSet = new(scoutableMonsters.LastOrDefault([]));
-                latestSet.UnionWith(monsterLocation);
-                scoutableMonsters.Add(latestSet);
+                HashSet<Monster> latestSet = new(unionedSets.LastOrDefault([]));
+                latestSet.UnionWith(monsterSet);
+                unionedSets.Add(latestSet);
             }
-            return scoutableMonsters.ToArray();
+            return unionedSets.ToArray();
         }
 
-        public static HashSet<Monster> GetEggOnlyMonsters(Monster[] monstersById, HashSet<Monster>[] scoutableMonsters, HashSet<Synthesis>[] synthsByResult) =>
+        /// <summary>
+        /// These are Monsters that cannot be scouted or synthesized.
+        /// This means they either come from eggs only, or are acquired in a special way.
+        /// </summary>
+        /// <param name="monstersById"></param>
+        /// <param name="scoutableMonsters"></param>
+        /// <param name="synthsByResult"></param>
+        /// <returns></returns>
+        public static HashSet<Monster> GetSpecialMonsters(Monster[] monstersById, HashSet<Monster>[] scoutableMonsters, HashSet<Synthesis>[] synthsByResult) =>
             monstersById
             .Where(monster => !scoutableMonsters.Last().Contains(monster))
             .Where(monster => synthsByResult[monster.ID].Count == 0)
             .ToHashSet();
 
+        public static HashSet<Monster>[] GetEggOnlyPerLocation(
+            HashSet<Monster> special, 
+            IEnumerable<LocationProgression> locationProgressionsJson, 
+            IEnumerable<MonsterJson> monstersJson, 
+            IEnumerable<EggTypeJson> eggTypes,
+            IEnumerable<EggGradeUnlockJson> eggGradeUnlocks)
+        {
+            Dictionary<string, LocationProgression> locationsByName = locationProgressionsJson.ToDictionary(location => location.Location);
+            Dictionary<LocationProgression, HashSet<Monster>> monstersByLocation = locationProgressionsJson.ToDictionary(key => key, val => new HashSet<Monster>());
+
+            Dictionary<string, int> monsterNameToEggTypeId = monstersJson.Where(monster => monster.EggTypeId != null).ToDictionary(key => key.Name, val => val.EggTypeId!.Value);
+            Dictionary<int, string> eggTypeIdToEggGrade = eggTypes.ToDictionary(key => key.EggTypeId, val => val.Name);
+            Dictionary<string, string> eggGradeToLocationName = eggGradeUnlocks.ToDictionary(key => key.Grade, val => val.UnlockLocation);
+
+            foreach (Monster monster in special) 
+            {
+                if (monsterNameToEggTypeId.TryGetValue(monster.Name, out int eggTypeId) && 
+                    eggTypeIdToEggGrade.TryGetValue(eggTypeId, out string? eggGrade) &&
+                    eggGradeToLocationName.TryGetValue(eggGrade, out string? locationName) &&
+                    locationsByName.TryGetValue(locationName, out LocationProgression? locationProgression) &&
+                    monstersByLocation.TryGetValue(locationProgression, out HashSet<Monster>? monsterSet)) 
+                {
+                    monsterSet.Add(monster);
+                }
+            }
+
+            return monstersByLocation.OrderBy(tuple => tuple.Key.UnlockOrder).Select(tuple => tuple.Value).ToArray();
+        }
+
+        public static HashSet<Monster> GetSpeciallyObtainedMonsters(HashSet<Monster> special, HashSet<Monster>[] eggOnlyMonsters) 
+        {
+            return special.Except(eggOnlyMonsters.Last()).ToHashSet();
+        }
+
         public static GameData GetGameData(
             IEnumerable<MonsterLocationJson> monsterLocationsJson,
             IEnumerable<SynthesisJson> synthesesJson,
             IEnumerable<MonsterJson> monstersJson,
-            IEnumerable<LocationProgression> locationProgressionsJson)
+            IEnumerable<LocationProgression> locationProgressionsJson,
+            IEnumerable<EggTypeJson> eggTypesJson,
+            IEnumerable<EggGradeUnlockJson> eggGradeUnlocksJson)
         {
             Monster[] monstersById = monstersJson.CreateMonsters();
             Dictionary<string, Monster> monstersByName = monstersById.ToDictionary(monster => monster.Name);
@@ -415,17 +465,25 @@ namespace Yggdrasil.Main
             int[] maxCopies = monstersById.Select(monster => GetMaxCopies(synthsByParent, monster)).ToArray();
 
             HashSet<Monster>[] monstersPerLocation = GetMonstersPerLocation(monstersByName, locationProgressionsJson, monsterLocationsJson);
-            HashSet<Monster>[] scoutableMonsters = monstersPerLocation.GetScoutableMonsters();
-            HashSet<Monster> eggOnlyMonsters = GetEggOnlyMonsters(monstersById, scoutableMonsters, synthsByResult);
+            HashSet<Monster>[] scoutableMonsters = monstersPerLocation.UnionSets();
 
-            return new GameData(monstersById, monstersByName, synthsById, synthsByResult, synthsByParent, dependenciesByResult, relevantMonsters, maxCopies, scoutableMonsters, eggOnlyMonsters);
+            HashSet<Monster> special = GetSpecialMonsters(monstersById, scoutableMonsters, synthsByResult);
+
+            HashSet<Monster>[] eggOnlyPerLocation = GetEggOnlyPerLocation(special, locationProgressionsJson, monstersJson, eggTypesJson, eggGradeUnlocksJson);
+            HashSet<Monster>[] eggOnlyMonsters = eggOnlyPerLocation.UnionSets();
+
+            HashSet<Monster> speciallyObtainedMonsters = GetSpeciallyObtainedMonsters(special, eggOnlyMonsters);
+
+            return new GameData(monstersById, monstersByName, synthsById, synthsByResult, synthsByParent, dependenciesByResult, relevantMonsters, maxCopies, scoutableMonsters, eggOnlyMonsters, speciallyObtainedMonsters);
         }
 
         public static GameData GetGameData() => GameDataUtils.GetGameData(
                 MonsterLocationsJsonUtils.GetMonsterLocationsJson(),
                 SynthesesJsonUtils.GetSynths(),
                 MonsterJsonUtils.GetMonstersJson(),
-                LocationProgressionJsonUtils.GetLocationProgressionsJson());
+                LocationProgressionJsonUtils.GetLocationProgressionsJson(),
+                EggTypeJsonUtils.GetEggTypesJson(),
+                EggGradeUnlockJsonUtils.GetEggGradeUnlocksJson());
 
         public static Dictionary<Monster, int> FromNames(this Dictionary<string, Monster> monstersByName, Dictionary<string, int> nameInventory)
         {
@@ -438,15 +496,7 @@ namespace Yggdrasil.Main
                 }
             }
             return inventory;
-        }        
-
-        public static HashSet<Monster> GetUnobtainableMonsters(this GameData gameData, Inventory inventory, Monster target, int progress) =>
-            gameData.RelevantMonsters[target.ID]
-            .Where(monster => inventory[monster.ID] == 0)
-            .Where(monster => !gameData.ScoutableMonsters[progress].Contains(monster))
-            .Where(monster => gameData.SynthsByResult[monster.ID].Count == 0)
-            .Where(monster => !gameData.EggOnlyMonsters.Contains(monster))
-            .ToHashSet();
+        } 
 
         public sealed class Estimator
         {
