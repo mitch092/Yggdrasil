@@ -27579,9 +27579,10 @@ namespace Yggdrasil.Main
         /// <summary>
         /// This is an action in which a player does something special to obtain a monster.
         /// Fuzzy is the only monster that is obtained this way.
+        /// This is basically a catch-all for any monster that cannot be obtained from scouting, fusion, or eggs, at any point in the game.
         /// </summary>
         /// <param name="Monster"></param>
-        public sealed record GetSpecialAction(Monster Monster) : GameAction;
+        public sealed record SpecialAction(Monster Monster) : GameAction;
 
         /// <summary>
         /// Given the GameData record, an inventory, a target monster and the current progress level,
@@ -27589,10 +27590,10 @@ namespace Yggdrasil.Main
         /// If it's possible to obtain the targetMonster without hunting for eggs or special actions, then the list of actions should not contain any GetEggActions or GetSpecialActions.
         /// If an egg only monster is required to make targetMonster, then the list of actions should contain as few GetEggActions as possible.
         /// If a special monster is required to make targetMonster, then the list of actions should contain as few GetSpecialActions as possible.
-        /// The actions should be ordered such that SynthActions are done as early as possible. This is because scouting the same Monster gets harder in the game, the more copies of a Monster the player already has in their inventory.
+        /// The actions should be ordered such that SynthActions are done as early as possible. This is because scouting the same Monster gets harder in the game, the more copies of that Monster the player already has in their inventory.
         /// If the targetMonster is already in the inventory, returns an empty list.
         /// If the targetMonster cannot be created at the current progressLevel, also returns an empty list. 
-        /// An example of this: Metal King Slime cannot be made early game as Metal Slimes cannot be scouted at progressLevel 0.
+        /// An example of this: Metal King Slime cannot be made at the start of the game, as Metal Slimes cannot be scouted at progressLevel 0. However, Metal Slimes can be scouted at later progressLevels.
         /// </summary>
         /// <param name="gameData">A record containing pre-computed data structures designed to make this Solve method fast.</param>
         /// <param name="inventory">Contains the monsters the player currently has. I.e. 2 King Slimes, 1 Slime, 3 Platypunks</param>
