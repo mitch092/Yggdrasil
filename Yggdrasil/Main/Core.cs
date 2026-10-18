@@ -27572,6 +27572,7 @@ namespace Yggdrasil.Main
         /// <summary>
         /// This is an action in which a player searches for an egg that contains a Monster.
         /// This should only ever be used for Monsters that are required but could only be acquired from eggs, and from no other method.
+        /// Example Monster: Ethereal Serpent
         /// </summary>
         /// <param name="Monster"></param>
         public sealed record GetEggAction(Monster Monster) : GameAction;
