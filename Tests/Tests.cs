@@ -47,6 +47,18 @@ namespace Tests
         }
 
         [TestMethod]
+        public void TestDeserializeEggTypes()
+        {
+            Assert.HasCount(5, EggTypeJsonUtils.GetEggTypesJson());
+        }
+
+        [TestMethod]
+        public void TestDeserializeEggGradeUnlock()
+        {
+            Assert.HasCount(5, EggGradeUnlockJsonUtils.GetEggGradeUnlocksJson());
+        }
+
+        [TestMethod]
         public void TestFamilyRankRegex()
         {
             Match match = FamilyRankRegex().Match("Dragon Family (D)");
