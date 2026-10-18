@@ -10,6 +10,7 @@ namespace Yggdrasil.Main
         public abstract record GameAction;
         public sealed record ScoutAction(Monster Monster) : GameAction;
         public sealed record SynthAction(Synthesis Synthesis) : GameAction;
+        public sealed record GetEggAction(Monster Monster) : GameAction;
         public sealed record History(GameAction GameAction, Node Previous);
         public sealed record Node(Inventory Inventory, History? History);
 
