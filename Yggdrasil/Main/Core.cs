@@ -27558,6 +27558,7 @@ namespace Yggdrasil.Main
 
         /// <summary>
         /// This is an action in which a player scouts one Monster. The Monster is added to the player's Inventory.
+        /// The more copies of a certain Monster the player has in their inventory, the harder it gets to scout more copies of that Monster.
         /// </summary>
         /// <param name="Monster"></param>
         public sealed record ScoutAction(Monster Monster) : GameAction;
