@@ -27563,7 +27563,7 @@ namespace Yggdrasil.Main
         public sealed record ScoutAction(Monster Monster) : GameAction;
 
         /// <summary>
-        /// This is an action in which a player synthesizes either 2 or 4 Monsters to create a new Result Monster.
+        /// This is an action in which a player synthesizes either 2 or 4 Ingredient Monsters to create a new Result Monster.
         /// The ingredients are consumed from the Inventory and the Result is added to the Inventory.
         /// </summary>
         /// <param name="Synthesis"></param>
@@ -27571,7 +27571,7 @@ namespace Yggdrasil.Main
 
         /// <summary>
         /// This is an action in which a player searches for an egg that contains a Monster.
-        /// This will only ever be used for Monsters that are required but could only be acquired from eggs, and from no other method.
+        /// This should only ever be used for Monsters that are required but could only be acquired from eggs, and from no other method.
         /// </summary>
         /// <param name="Monster"></param>
         public sealed record GetEggAction(Monster Monster) : GameAction;
@@ -27589,7 +27589,7 @@ namespace Yggdrasil.Main
         /// If it's possible to obtain the targetMonster without hunting for eggs or special actions, then the list of actions should not contain any GetEggActions or GetSpecialActions.
         /// If an egg only monster is required to make targetMonster, then the list of actions should contain as few GetEggActions as possible.
         /// If a special monster is required to make targetMonster, then the list of actions should contain as few GetSpecialActions as possible.
-        /// The actions should be ordered such that SynthActions are done as early as possible.
+        /// The actions should be ordered such that SynthActions are done as early as possible. This is because scouting the same Monster gets harder in the game, the more copies of a Monster the player already has in their inventory.
         /// If the targetMonster is already in the inventory, returns an empty list.
         /// If the targetMonster cannot be created at the current progressLevel, also returns an empty list. 
         /// An example of this: Metal King Slime cannot be made early game as Metal Slimes cannot be scouted at progressLevel 0.
