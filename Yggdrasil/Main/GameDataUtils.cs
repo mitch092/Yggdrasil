@@ -117,13 +117,6 @@ namespace Yggdrasil.Main
              // Set of all Monsters that are not obtained through scouting, synthesizing, or eggs.
              HashSet<Monster> SpeciallyObtainMonsters);
 
-        // Array of size 35.
-        // Given the LocationProgress ID, returns all Monsters that can only be acquired from eggs at that point in the game.
-        // HashSet<Monster>[] EggOnlyMonsters
-
-        // Set of all Monsters that cannot be scouted, synthesized or acquired from eggs.
-        //HashSet<Monster> SpecialMonsters)
-
         public static IEnumerable<Monster> ToMonsters(this IEnumerable<MonsterJson> monstersJson)
         {
             foreach (var monsterJson in monstersJson)
