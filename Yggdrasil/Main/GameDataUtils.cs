@@ -1,5 +1,4 @@
 ﻿using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -10,7 +9,6 @@ using static Yggdrasil.Json.LocationProgressionJsonUtils;
 using static Yggdrasil.Json.MonsterJsonUtils;
 using static Yggdrasil.Json.MonsterLocationsJsonUtils;
 using static Yggdrasil.Json.SynthesesJsonUtils;
-using static Yggdrasil.Main.GameDataUtils;
 
 namespace Yggdrasil.Main
 {
@@ -115,7 +113,7 @@ namespace Yggdrasil.Main
              HashSet<Monster>[] EggOnlyMonsters,
              
              // Set of all Monsters that are not obtained through scouting, synthesizing, or eggs.
-             HashSet<Monster> SpeciallyObtainMonsters);
+             HashSet<Monster> SpeciallyObtainedMonsters);
 
         public static IEnumerable<Monster> ToMonsters(this IEnumerable<MonsterJson> monstersJson)
         {
@@ -495,7 +493,7 @@ namespace Yggdrasil.Main
         {
             private readonly Monster[] m_MonstersById;
             private readonly int m_TargetId;
-            private readonly bool[] m_Scoutable;
+            private readonly bool[] m_Acquirable;
 
             // Precomputed recipe data.
             private readonly int[] m_RecipeResults;
@@ -518,10 +516,16 @@ namespace Yggdrasil.Main
                 int monsterCount = m_MonstersById.Length;
 
                 // Precompute scoutability by dense monster ID.
-                m_Scoutable = new bool[monsterCount];
+                m_Acquirable = new bool[monsterCount];
 
                 foreach (Monster monster in gameData.ScoutableMonsters[progress])
-                    m_Scoutable[monster.ID] = true;
+                    m_Acquirable[monster.ID] = true;
+
+                foreach(Monster monster in gameData.EggOnlyMonsters[progress])
+                    m_Acquirable[monster.ID] = true;
+
+                foreach (Monster monster in gameData.SpeciallyObtainedMonsters)
+                    m_Acquirable[monster.ID] = true;
 
                 var recipeResults = new List<int>();
                 var ingredientGroupCounts = new List<int>();
@@ -608,9 +612,9 @@ namespace Yggdrasil.Main
                     Offer(resultId, 1);
 
                 // Scoutable monsters cost one action.
-                for (int id = 0; id < m_Scoutable.Length; id++)
+                for (int id = 0; id < m_Acquirable.Length; id++)
                 {
-                    if (m_Scoutable[id])
+                    if (m_Acquirable[id])
                         Offer(id, 1);
                 }
 

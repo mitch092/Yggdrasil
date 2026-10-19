@@ -1,5 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Linq;
 using static Yggdrasil.Main.GameDataUtils;
 
@@ -7,18 +6,24 @@ namespace Yggdrasil.Main
 {
     public static class SolverUtils
     {
+        public enum AcquireType
+        {
+            Scout,
+            Egg,
+            Special
+        }
         public abstract record GameAction;
-        public sealed record ScoutAction(Monster Monster) : GameAction;
+        public sealed record AcquireAction(Monster Monster, AcquireType AcquireType) : GameAction;
         public sealed record SynthAction(Synthesis Synthesis) : GameAction;
-        public sealed record GetEggAction(Monster Monster) : GameAction;
+
         public sealed record History(GameAction GameAction, Node Previous);
         public sealed record Node(Inventory Inventory, History? History);
 
         public static Node? Solve(GameData gameData, Node rootNode, Monster targetMonster, int progressLevel)
         {
-            HashSet<Synthesis>[] relevantSynths = gameData.SynthsByParent.Select(set => set.Where(synth => gameData.RelevantMonsters[targetMonster.ID].Contains(synth.Result)).ToHashSet()).ToArray();
-            Monster[] scoutableMonsters = gameData.ScoutableMonsters[progressLevel].Intersect(gameData.RelevantMonsters[targetMonster.ID]).ToArray();
-            Monster[] relevantMonsters = gameData.RelevantMonsters[targetMonster.ID].ToArray();
+            HashSet<Monster> scoutableMonsters = gameData.ScoutableMonsters[progressLevel];
+            HashSet<Monster> eggOnlyMonsters = gameData.EggOnlyMonsters[progressLevel];
+
             Estimator estimator = new(gameData, targetMonster, progressLevel);
 
             Dictionary<Inventory, int> bestG = [];
@@ -45,47 +50,24 @@ namespace Yggdrasil.Main
                 {
                     return currentNode;
                 }
-                bool synthsCreated = false;
-                foreach (Monster monster in relevantMonsters)
-                {
-                    if (currentNode.Inventory[monster.ID] > 0)
-                    {
-                        foreach (Synthesis synthesis in relevantSynths[monster.ID])
-                        {
-                            if (currentNode.Inventory[synthesis.Result.ID] < Math.Max(gameData.MaxCopies[synthesis.Result.ID], 1) &&
-                                currentNode.Inventory.TrySynthesize(synthesis) is Inventory newInventory)
-                            {
-                                int newG = currentG + 1;
-                                if ((!bestG.TryGetValue(newInventory, out int lastG) || newG < lastG) && estimator.EstimateActions(newInventory) is int h)
-                                {
-                                    bestG[newInventory] = newG;
-                                    SynthAction synthAction = new(synthesis);
-                                    Node newNode = new(newInventory, new(synthAction, currentNode));
-                                    int f = newG + h;
-                                    queue.Enqueue((newNode, newG), (f, -newG));
-                                    synthsCreated = true;
-                                }
-                            }
-                        }
-                    }
-                }
 
-                if (synthsCreated)
-                {
-                    continue;
-                }
+                HashSet<Monster> inventoryMonsters = gameData.MonstersbyId.Where(monster => currentNode.Inventory[monster.ID] > 0).ToHashSet();
 
-                foreach (Monster monster in scoutableMonsters)
+                foreach (GameAction gameAction in gameData.GetActions(scoutableMonsters, inventoryMonsters, eggOnlyMonsters, currentNode.Inventory, targetMonster))
                 {
-                    if (currentNode.Inventory[monster.ID] < Math.Max(gameData.MaxCopies[monster.ID], 1))
+                    Inventory? newInventoryNullable = gameAction switch
                     {
-                        Inventory newInventory = currentNode.Inventory.Scout(monster);
+                        AcquireAction(Monster monster, _) => currentNode.Inventory.AddMonster(monster),
+                        SynthAction(Synthesis synth) => currentNode.Inventory.TrySynthesize(synth),
+                        _ => null
+                    };
+                    if (newInventoryNullable is Inventory newInventory)
+                    {
                         int newG = currentG + 1;
                         if ((!bestG.TryGetValue(newInventory, out int lastG) || newG < lastG) && estimator.EstimateActions(newInventory) is int h)
                         {
                             bestG[newInventory] = newG;
-                            ScoutAction scoutAction = new(monster);
-                            Node newNode = new(newInventory, new(scoutAction, currentNode));
+                            Node newNode = new(newInventory, new(gameAction, currentNode));
                             int f = newG + h;
                             queue.Enqueue((newNode, newG), (f, -newG));
                         }
@@ -94,6 +76,59 @@ namespace Yggdrasil.Main
             }
 
             return null;
+        }
+
+        public static HashSet<GameAction> GetActions(
+            this GameData gameData,
+            HashSet<Monster> scoutableMonsters,
+            HashSet<Monster> inventoryMonsters,
+            HashSet<Monster> eggOnlyMonsters,
+            Inventory inventory,
+            Monster target)
+        {
+            HashSet<GameAction> actions = [];
+            Queue<Monster> queue = [];
+            queue.Enqueue(target);
+
+            // TODO: This breaks if a synthesis requires multiple copies of the same monster.
+            // Does not work for (Behemoth Slime, Behemoth Slime) => King Slime
+            HashSet<Monster> visited = [target];
+
+            while (queue.TryDequeue(out Monster? monster))
+            {
+                if (inventoryMonsters.Contains(monster))
+                {
+                    // Do nothing; no action.
+                }
+                else if (gameData.SynthsByResult[monster.ID].FirstOrDefault(synth => inventory.TrySynthesize(synth) != null) is Synthesis performableSynthesis)
+                {
+                    actions.Add(new SynthAction(performableSynthesis));
+                }
+                else if (scoutableMonsters.Contains(monster))
+                {
+                    actions.Add(new AcquireAction(monster, AcquireType.Scout));
+                }
+                else if (gameData.DependenciesByResult[monster.ID].Count != 0)
+                {
+                    foreach (Monster dependency in gameData.DependenciesByResult[monster.ID])
+                    {
+                        if (visited.Add(dependency))
+                        {
+                            queue.Enqueue(dependency);
+                        }
+                    }
+                }
+                else if (eggOnlyMonsters.Contains(monster))
+                {
+                    actions.Add(new AcquireAction(monster, AcquireType.Egg));
+                }
+                else if (gameData.SpeciallyObtainedMonsters.Contains(monster))
+                {
+                    actions.Add(new AcquireAction(monster, AcquireType.Special));
+                }
+            }
+
+            return actions;
         }
 
         public static List<GameAction> Solve(GameData gameData, Dictionary<string, int> nameInventory, string targetMonsterName, int progressLevel)

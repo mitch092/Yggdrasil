@@ -1,12 +1,10 @@
 ﻿using System;
-using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Yggdrasil.Json;
 using Yggdrasil.Main;
-using static Yggdrasil.Json.MonsterJsonUtils;
 using static Yggdrasil.Json.SynthesesJsonUtils;
 using static Yggdrasil.Main.GameDataUtils;
 using static Yggdrasil.Main.SolverUtils;
@@ -112,7 +110,7 @@ namespace Tests
             Assert.HasCount(526, gamedata.MaxCopies);
             Assert.HasCount(35, gamedata.ScoutableMonsters);
             Assert.HasCount(35, gamedata.EggOnlyMonsters);
-            Assert.HasCount(1, gamedata.SpeciallyObtainMonsters);
+            Assert.HasCount(1, gamedata.SpeciallyObtainedMonsters);
         }
 
         [TestMethod]
@@ -144,6 +142,8 @@ namespace Tests
         {
             Stopwatch watch = Stopwatch.StartNew();
             GameData gameData = GameDataUtils.GetGameData();
+            var dict = new Dictionary<string, int>();
+            dict["Behemoth Slime"] = 1;
             List<GameAction> gameActions = SolverUtils.Solve(gameData, new Dictionary<string, int>(), "King Slime", 0).ToList();
             TimeSpan time = watch.Elapsed;
             Assert.HasCount(11, gameActions);

@@ -44,7 +44,7 @@ namespace Yggdrasil.Main
             return inventory;
         }
 
-        public static Inventory Scout(this Inventory inventory, Monster monster)
+        public static Inventory AddMonster(this Inventory inventory, Monster monster)
         {
             inventory[monster.ID]++;
             return inventory;
