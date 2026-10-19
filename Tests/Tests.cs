@@ -167,5 +167,14 @@ namespace Tests
             int? estimatedActions = estimator.EstimateActions(inventory);
             Assert.AreEqual(45, estimatedActions);
         }
+
+        //[TestMethod]
+        //public void TestSolver()
+        //{
+        //    Core.GameData gameData = Core.GetGameData();
+        //    Dictionary<string, int> nameInventory = [];
+        //    var gameActions = Core.Solve(Core.GetGameData(), [], gameData.MonstersByName["Bubble Slime"], 0);
+        //    Assert.IsNotEmpty(gameActions);
+        //}
     }
 }
