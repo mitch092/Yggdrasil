@@ -144,7 +144,7 @@ namespace Tests
             GameData gameData = GameDataUtils.GetGameData();
             var dict = new Dictionary<string, int>();
             dict["Behemoth Slime"] = 1;
-            List<GameAction> gameActions = SolverUtils.Solve(gameData, new Dictionary<string, int>(), "King Slime", 0).ToList();
+            List<GameAction> gameActions = SolverUtils.Solve(gameData, dict, "King Slime", 0).ToList();
             TimeSpan time = watch.Elapsed;
             Assert.HasCount(11, gameActions);
         }
