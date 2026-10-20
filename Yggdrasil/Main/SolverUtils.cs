@@ -88,7 +88,7 @@ namespace Yggdrasil.Main
             Inventory inventory,
             Monster target)
         {
-            HashSet<Synthesis> visited = [];
+            HashSet<int> visited = [];
             HashSet<GameAction> actions = [];
             Queue<Monster> queue = [];
             queue.Enqueue(target);
@@ -112,7 +112,7 @@ namespace Yggdrasil.Main
                 {
                     foreach (Synthesis synth in gameData.SynthsByResult[monster.ID])
                     {
-                        if (visited.Add(synth))
+                        if (visited.Add(synth.ID))
                         {
                             foreach (Monster ingredient in synth.GetIngredients())
                             {
