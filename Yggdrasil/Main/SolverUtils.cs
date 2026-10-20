@@ -88,27 +88,17 @@ namespace Yggdrasil.Main
             Inventory inventory,
             Monster target)
         {
-            int cap = gameData.MonstersbyId.Max(monster => inventory[monster.ID]) + 1;
+            HashSet<Synthesis> visited = [];
             HashSet<GameAction> actions = [];
-            Dictionary<Monster, int> explored = [];
-            Queue<(Monster Monster, int Needed)> queue = [];
-            queue.Enqueue((target, 1));
+            Queue<Monster> queue = [];
+            queue.Enqueue(target);
 
-            while (queue.TryDequeue(out var entry))
+            while (queue.TryDequeue(out Monster? monster))
             {
-                (Monster monster, int needed) = entry;
-                int deficit = needed - inventory[monster.ID];
-
-                if (deficit <= 0)
-                {
-                    continue;
-                }
-
-                if (explored.TryGetValue(monster, out int seen) && seen >= needed)
-                {
-                    continue;
-                }
-                explored[monster] = needed;
+                //if (inventory[monster.ID] >= gameData.MaxCopies[monster.ID])
+                //{
+                //    continue;
+                //}
 
                 if (gameData.SynthsByResult[monster.ID].FirstOrDefault(synth => inventory.TrySynthesize(synth) != null) is Synthesis performableSynthesis)
                 {
@@ -122,11 +112,13 @@ namespace Yggdrasil.Main
                 {
                     foreach (Synthesis synth in gameData.SynthsByResult[monster.ID])
                     {
-                        foreach ((Monster ingredient, int perCraft) in synth.IngredientCounts())
+                        if (visited.Add(synth))
                         {
-                            //queue.Enqueue((ingredient, Math.Min(perCraft * deficit, cap)));
-                            queue.Enqueue((ingredient, perCraft * deficit));
-                        }
+                            foreach (Monster ingredient in synth.GetIngredients())
+                            {
+                                queue.Enqueue(ingredient);
+                            }
+                        }                        
                     }
                 }
                 else if (eggOnlyMonsters.Contains(monster))
