@@ -476,7 +476,7 @@ namespace Yggdrasil.Main
                 EggTypeJsonUtils.GetEggTypesJson(),
                 EggGradeUnlockJsonUtils.GetEggGradeUnlocksJson());
 
-        public static Dictionary<Monster, int> FromNames(this Dictionary<string, Monster> monstersByName, Dictionary<string, int> nameInventory)
+        public static Dictionary<Monster, int> InventoryFromNames(this Dictionary<string, Monster> monstersByName, Dictionary<string, int> nameInventory)
         {
             Dictionary<Monster, int> inventory = [];
             foreach ((string name, int count) in nameInventory)
@@ -487,7 +487,9 @@ namespace Yggdrasil.Main
                 }
             }
             return inventory;
-        } 
+        }
+
+        public static Dictionary<Monster, int> IngredientCounts(this Synthesis synth) => synth.GetIngredients().GroupBy(monster => monster).ToDictionary(group => group.Key, group => group.Count());
 
         public sealed class Estimator
         {

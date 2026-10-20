@@ -114,6 +114,18 @@ namespace Tests
         }
 
         [TestMethod]
+        public void TestGetDuplicates()
+        {
+            GameData gamedata = GameDataUtils.GetGameData();
+            Monster kingSlime = gamedata.MonstersByName["King Slime"];
+            Synthesis synth = gamedata.SynthsByResult[kingSlime.ID].First();
+            Dictionary<Monster, int> kingSlimeIngredients = synth.IngredientCounts();
+            Assert.HasCount(1, kingSlimeIngredients);
+            Assert.AreEqual(gamedata.MonstersByName["Behemoth Slime"], kingSlimeIngredients.First().Key);
+            Assert.AreEqual(2, kingSlimeIngredients.First().Value);
+        }
+
+        [TestMethod]
         public void TestSolverShellSlime()
         {
             GameData gameData = GameDataUtils.GetGameData();
@@ -162,7 +174,7 @@ namespace Tests
         {
             GameData gameData = GameDataUtils.GetGameData();
             Dictionary<string, int> nameInventory = [];
-            Inventory inventory = gameData.MonstersByName.FromNames(nameInventory).FromDict();
+            Inventory inventory = gameData.MonstersByName.InventoryFromNames(nameInventory).FromDict();
             Estimator estimator = new(gameData, gameData.MonstersByName["Corvus"], 34);
             int? estimatedActions = estimator.EstimateActions(inventory);
             Assert.AreEqual(45, estimatedActions);

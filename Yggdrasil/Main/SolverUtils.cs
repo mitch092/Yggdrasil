@@ -1,5 +1,7 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.Serialization;
 using static Yggdrasil.Main.GameDataUtils;
 
 namespace Yggdrasil.Main
@@ -86,21 +88,29 @@ namespace Yggdrasil.Main
             Inventory inventory,
             Monster target)
         {
+            int cap = gameData.MonstersbyId.Max(monster => inventory[monster.ID]) + 1;
             HashSet<GameAction> actions = [];
-            Queue<Monster> queue = [];
-            queue.Enqueue(target);
+            Dictionary<Monster, int> explored = [];
+            Queue<(Monster Monster, int Needed)> queue = [];
+            queue.Enqueue((target, 1));
 
-            // TODO: This breaks if a synthesis requires multiple copies of the same monster.
-            // Does not work for (Behemoth Slime, Behemoth Slime) => King Slime
-            HashSet<Monster> visited = [target];
-
-            while (queue.TryDequeue(out Monster? monster))
+            while (queue.TryDequeue(out var entry))
             {
-                if (inventoryMonsters.Contains(monster))
+                (Monster monster, int needed) = entry;
+                int deficit = needed - inventory[monster.ID];
+
+                if (deficit <= 0)
                 {
-                    // Do nothing; no action.
+                    continue;
                 }
-                else if (gameData.SynthsByResult[monster.ID].FirstOrDefault(synth => inventory.TrySynthesize(synth) != null) is Synthesis performableSynthesis)
+
+                if (explored.TryGetValue(monster, out int seen) && seen >= needed)
+                {
+                    continue;
+                }
+                explored[monster] = needed;
+
+                if (gameData.SynthsByResult[monster.ID].FirstOrDefault(synth => inventory.TrySynthesize(synth) != null) is Synthesis performableSynthesis)
                 {
                     actions.Add(new SynthAction(performableSynthesis));
                 }
@@ -108,13 +118,14 @@ namespace Yggdrasil.Main
                 {
                     actions.Add(new AcquireAction(monster, AcquireType.Scout));
                 }
-                else if (gameData.DependenciesByResult[monster.ID].Count != 0)
+                else if (gameData.SynthsByResult[monster.ID].Count != 0)
                 {
-                    foreach (Monster dependency in gameData.DependenciesByResult[monster.ID])
+                    foreach (Synthesis synth in gameData.SynthsByResult[monster.ID])
                     {
-                        if (visited.Add(dependency))
+                        foreach ((Monster ingredient, int perCraft) in synth.IngredientCounts())
                         {
-                            queue.Enqueue(dependency);
+                            //queue.Enqueue((ingredient, Math.Min(perCraft * deficit, cap)));
+                            queue.Enqueue((ingredient, perCraft * deficit));
                         }
                     }
                 }
@@ -136,7 +147,7 @@ namespace Yggdrasil.Main
             List<GameAction> actions = [];
             if (gameData.MonstersByName.TryGetValue(targetMonsterName, out Monster? targetMonster))
             {
-                Inventory inventory = gameData.MonstersByName.FromNames(nameInventory).FromDict();
+                Inventory inventory = gameData.MonstersByName.InventoryFromNames(nameInventory).FromDict();
                 Node rootNode = new(inventory, null);
                 Node? targetNode = Solve(gameData, rootNode, targetMonster, progressLevel);
                 while (targetNode?.History is (GameAction gameAction, Node previous))
