@@ -95,8 +95,9 @@ namespace Yggdrasil.Main
 
             while (queue.TryDequeue(out Monster? monster))
             {
-                //if (inventory[monster.ID] >= gameData.MaxCopies[monster.ID])
+                //if (inventory[monster.ID] > 0)
                 //{
+                //    --inventory[monster.ID];
                 //    continue;
                 //}
 
