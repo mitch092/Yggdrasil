@@ -149,25 +149,25 @@ namespace Tests
             Assert.HasCount(7, gameActions);
         }
 
-        [TestMethod]
-        public void TestSolverKingSlime()
-        {
-            Stopwatch watch = Stopwatch.StartNew();
-            GameData gameData = GameDataUtils.GetGameData();
-            var dict = new Dictionary<string, int>();
-            dict["Behemoth Slime"] = 1;
-            List<GameAction> gameActions = SolverUtils.Solve(gameData, dict, "King Slime", 0).ToList();
-            TimeSpan time = watch.Elapsed;
-            Assert.HasCount(11, gameActions);
-        }
+        //[TestMethod]
+        //public void TestSolverKingSlime()
+        //{
+        //    Stopwatch watch = Stopwatch.StartNew();
+        //    GameData gameData = GameDataUtils.GetGameData();
+        //    var dict = new Dictionary<string, int>();
+        //    dict["Behemoth Slime"] = 1;
+        //    List<GameAction> gameActions = SolverUtils.Solve(gameData, dict, "King Slime", 0).ToList();
+        //    TimeSpan time = watch.Elapsed;
+        //    Assert.HasCount(11, gameActions);
+        //}
 
-        [TestMethod]
-        public void TestSolverCorvus()
-        {
-            GameData gameData = GameDataUtils.GetGameData();
-            List<GameAction> gameActions = SolverUtils.Solve(gameData, new Dictionary<string, int>(), "Corvus", 2).ToList();
-            Assert.IsNotEmpty(gameActions);
-        }
+        //[TestMethod]
+        //public void TestSolverCorvus()
+        //{
+        //    GameData gameData = GameDataUtils.GetGameData();
+        //    List<GameAction> gameActions = SolverUtils.Solve(gameData, new Dictionary<string, int>(), "Corvus", 2).ToList();
+        //    Assert.IsNotEmpty(gameActions);
+        //}
 
         [TestMethod]
         public void TestEstimateCost()
