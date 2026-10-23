@@ -255,15 +255,7 @@ namespace Yggdrasil.Main
 
         public static bool InBounds<T>(this ICollection<T> collection, int index) => 0 <= index && index < collection.Count;
 
-        public static HashSet<T>[] CreateEmptySets<T>(int count)
-        {
-            HashSet<T>[] sets = new HashSet<T>[count];
-            for (int i = 0; i != count; ++i)
-            {
-                sets[i] = [];
-            }
-            return sets;
-        }
+        public static HashSet<T>[] CreateEmptySets<T>(int count) => Enumerable.Repeat(() => new HashSet<T>(), count).Select(factory => factory()).ToArray();
 
         public static bool AddSynth(this HashSet<Synthesis>[] synthSets, Monster key, Synthesis value) =>
             synthSets.InBounds(key.ID) && synthSets[key.ID] != null && synthSets[key.ID].Add(value);
