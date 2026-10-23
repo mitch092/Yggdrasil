@@ -253,8 +253,6 @@ namespace Yggdrasil.Main
 
         public static bool PruneRedundant(Synthesis synth) => synth.GetIngredients().All(monster => monster != synth.Result);
 
-        public static bool InBounds<T>(this ICollection<T> collection, int index) => 0 <= index && index < collection.Count;
-
         public static HashSet<T>[] CreateEmptySets<T>(int count) => Enumerable.Repeat(() => new HashSet<T>(), count).Select(factory => factory()).ToArray();
 
         public static HashSet<Synthesis>[] GetSynthsByResult(this IEnumerable<Synthesis> synths, int monsterCount)
