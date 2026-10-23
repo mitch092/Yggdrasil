@@ -100,10 +100,6 @@ namespace Yggdrasil.Main
             // Given the Monster's ID, returns every Monster that is part of its entire, concrete synthesis graph (aka, all of its possible ancestors).
             HashSet<Monster>[] RelevantMonsters,
 
-            // Array of size 526,
-            // Given the Monster's ID, returns the max copies needed, out of all fusions that consume that Monster.
-            int[] MaxCopies,
-
             // Array of size 35.
             // Given the LocationProgress ID, returns all Monsters that can be scouted at that point in the game.
             HashSet<Monster>[] ScoutableMonsters,
@@ -314,22 +310,6 @@ namespace Yggdrasil.Main
             return relevantMonsters;
         }
 
-        public static int GetMaxCopies(HashSet<Synthesis>[] synthsByParent, Monster monster)
-        {
-            Dictionary<Synthesis, int> copies = [];
-            foreach (Synthesis synth in synthsByParent[monster.ID])
-            {
-                foreach (Monster parent in synth.GetIngredients())
-                {
-                    if (parent.ID == monster.ID)
-                    {
-                        copies[synth] = copies.GetValueOrDefault(synth, 0) + 1;
-                    }
-                }
-            }
-            return copies.Values.DefaultIfEmpty(0).Max();
-        }
-
         /// <summary>
         /// Returns all monsters that can be scouted in each area.
         /// </summary>
@@ -382,10 +362,10 @@ namespace Yggdrasil.Main
         /// <param name="scoutableMonsters"></param>
         /// <param name="synthsByResult"></param>
         /// <returns></returns>
-        public static HashSet<Monster> GetSpecialMonsters(Monster[] monstersById, HashSet<Monster>[] scoutableMonsters, HashSet<Synthesis>[] synthsByResult) =>
+        public static HashSet<Monster> GetSpecialMonsters(Monster[] monstersById, HashSet<Monster> scoutableMonsters, HashSet<Monster> synthesizableMonsters) =>
             monstersById
-            .Where(monster => !scoutableMonsters.Last().Contains(monster))
-            .Where(monster => synthsByResult[monster.ID].Count == 0)
+            .Where(monster => !scoutableMonsters.Contains(monster))
+            .Where(monster => !synthesizableMonsters.Contains(monster))
             .ToHashSet();
 
         public static HashSet<Monster>[] GetEggOnlyPerLocation(
@@ -422,6 +402,18 @@ namespace Yggdrasil.Main
             return special.Except(eggOnlyMonsters.Last()).ToHashSet();
         }
 
+        public static IEnumerable<Synthesis> FilterSynths(this IEnumerable<Synthesis> synths, HashSet<Monster> filters) 
+        {
+            IEnumerable<Synthesis> filteredSynths = synths.Where(synth => synth.GetIngredients().All(monster => !filters.Contains(monster)));
+            return filteredSynths.Any() ? filteredSynths : synths;
+        }
+
+        public static HashSet<Synthesis> RemoveRedundantSpecialSynths(this IEnumerable<Synthesis> synths, HashSet<Monster> eggOnlyMonsters, HashSet<Monster> specialMonsters)
+        {
+            Dictionary<Monster, HashSet<Synthesis>> synthsByResult = synths.GroupBy(key => key.Result).ToDictionary(group => group.Key, group => group.ToHashSet());
+            return synthsByResult.SelectMany(pair => pair.Value.FilterSynths(specialMonsters).FilterSynths(eggOnlyMonsters)).ToHashSet();
+        }
+
         public static GameData GetGameData(
             IEnumerable<MonsterLocationJson> monsterLocationsJson,
             IEnumerable<SynthesisJson> synthesesJson,
@@ -432,27 +424,22 @@ namespace Yggdrasil.Main
         {
             Monster[] monstersById = monstersJson.CreateMonsters();
             Dictionary<string, Monster> monstersByName = monstersById.ToDictionary(monster => monster.Name);
+            HashSet<Monster>[] scoutableMonsters = GetMonstersPerLocation(monstersByName, locationProgressionsJson, monsterLocationsJson).UnionSets();
 
-            Synthesis[] synthsById = synthesesJson.CreateAllSyntheses(monstersByName).Distinct().Where(PruneRedundant).Select((synth, id) => synth with { ID = id }).ToArray();
+            Synthesis[] synthsBeforePruningSpecials = synthesesJson.CreateAllSyntheses(monstersByName).Distinct().Where(PruneRedundant).ToArray();
+            HashSet<Monster> synthesisableMonsters = synthsBeforePruningSpecials.Select(synth => synth.Result).ToHashSet();
+            HashSet<Monster> specialMonsters = GetSpecialMonsters(monstersById, scoutableMonsters.Last(), synthesisableMonsters);
+            HashSet<Monster>[] eggOnlyMonsters = GetEggOnlyPerLocation(specialMonsters, locationProgressionsJson, monstersJson, eggTypesJson, eggGradeUnlocksJson).UnionSets();
+            HashSet<Monster> speciallyObtainedMonsters = GetSpeciallyObtainedMonsters(specialMonsters, eggOnlyMonsters);
+
+            Synthesis[] synthsById = synthsBeforePruningSpecials.RemoveRedundantSpecialSynths(eggOnlyMonsters.Last(), speciallyObtainedMonsters).Select((synth, id) => synth with { ID = id }).ToArray();
             HashSet<Synthesis>[] synthsByResult = synthsById.GetSynthsByResult(monstersById.Length);
             HashSet<Synthesis>[] synthsByParent = synthsById.GetSynthsByParent(monstersById.Length);
 
             HashSet<Monster>[] dependenciesByResult = synthsByResult.Select(FlattenSyntheses).ToArray();
             HashSet<Monster>[] relevantMonsters = monstersById.Select(monster => GetAllRelevantMonsters(dependenciesByResult, monster)).ToArray();
 
-            int[] maxCopies = monstersById.Select(monster => GetMaxCopies(synthsByParent, monster)).ToArray();
-
-            HashSet<Monster>[] monstersPerLocation = GetMonstersPerLocation(monstersByName, locationProgressionsJson, monsterLocationsJson);
-            HashSet<Monster>[] scoutableMonsters = monstersPerLocation.UnionSets();
-
-            HashSet<Monster> special = GetSpecialMonsters(monstersById, scoutableMonsters, synthsByResult);
-
-            HashSet<Monster>[] eggOnlyPerLocation = GetEggOnlyPerLocation(special, locationProgressionsJson, monstersJson, eggTypesJson, eggGradeUnlocksJson);
-            HashSet<Monster>[] eggOnlyMonsters = eggOnlyPerLocation.UnionSets();
-
-            HashSet<Monster> speciallyObtainedMonsters = GetSpeciallyObtainedMonsters(special, eggOnlyMonsters);
-
-            return new GameData(monstersById, monstersByName, synthsById, synthsByResult, synthsByParent, dependenciesByResult, relevantMonsters, maxCopies, scoutableMonsters, eggOnlyMonsters, speciallyObtainedMonsters);
+            return new GameData(monstersById, monstersByName, synthsById, synthsByResult, synthsByParent, dependenciesByResult, relevantMonsters, scoutableMonsters, eggOnlyMonsters, speciallyObtainedMonsters);
         }
 
         public static GameData GetGameData() => GameDataUtils.GetGameData(

@@ -103,13 +103,15 @@ namespace Tests
             GameData gamedata = GameDataUtils.GetGameData();
             Assert.HasCount(526, gamedata.MonstersbyId);
             Assert.HasCount(526, gamedata.MonstersByName);
+            Assert.HasCount(144821, gamedata.SynthesesById);
             Assert.HasCount(526, gamedata.SynthsByResult);
             Assert.HasCount(526, gamedata.SynthsByParent);
             Assert.HasCount(526, gamedata.DependenciesByResult);
             Assert.HasCount(526, gamedata.RelevantMonsters);
-            Assert.HasCount(526, gamedata.MaxCopies);
             Assert.HasCount(35, gamedata.ScoutableMonsters);
+            Assert.HasCount(213, gamedata.ScoutableMonsters.Last());
             Assert.HasCount(35, gamedata.EggOnlyMonsters);
+            Assert.HasCount(19, gamedata.EggOnlyMonsters.Last());
             Assert.HasCount(1, gamedata.SpeciallyObtainedMonsters);
         }
 
