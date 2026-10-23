@@ -111,7 +111,7 @@ namespace Yggdrasil.Main
              // Array of size 35.
              // Given the LocationProgress ID, returns all Monsters that can only be acquired from eggs at that point in the game.
              HashSet<Monster>[] EggOnlyMonsters,
-             
+
              // Set of all Monsters that are not obtained through scouting, synthesizing, or eggs.
              HashSet<Monster> SpeciallyObtainedMonsters);
 
@@ -257,15 +257,12 @@ namespace Yggdrasil.Main
 
         public static HashSet<T>[] CreateEmptySets<T>(int count) => Enumerable.Repeat(() => new HashSet<T>(), count).Select(factory => factory()).ToArray();
 
-        public static bool AddSynth(this HashSet<Synthesis>[] synthSets, Monster key, Synthesis value) =>
-            synthSets.InBounds(key.ID) && synthSets[key.ID] != null && synthSets[key.ID].Add(value);
-
         public static HashSet<Synthesis>[] GetSynthsByResult(this IEnumerable<Synthesis> synths, int monsterCount)
         {
             HashSet<Synthesis>[] synthSets = CreateEmptySets<Synthesis>(monsterCount);
             foreach (Synthesis synth in synths)
             {
-                synthSets.AddSynth(synth.Result, synth);
+                synthSets[synth.Result.ID].Add(synth);
             }
             return synthSets;
         }
@@ -277,7 +274,7 @@ namespace Yggdrasil.Main
             {
                 foreach (Monster monster in GetIngredients(synth))
                 {
-                    synthSets.AddSynth(monster, synth);
+                    synthSets[monster.ID].Add(synth);
                 }
             }
             return synthSets;
@@ -394,9 +391,9 @@ namespace Yggdrasil.Main
             .ToHashSet();
 
         public static HashSet<Monster>[] GetEggOnlyPerLocation(
-            HashSet<Monster> special, 
-            IEnumerable<LocationProgression> locationProgressionsJson, 
-            IEnumerable<MonsterJson> monstersJson, 
+            HashSet<Monster> special,
+            IEnumerable<LocationProgression> locationProgressionsJson,
+            IEnumerable<MonsterJson> monstersJson,
             IEnumerable<EggTypeJson> eggTypes,
             IEnumerable<EggGradeUnlockJson> eggGradeUnlocks)
         {
@@ -407,13 +404,13 @@ namespace Yggdrasil.Main
             Dictionary<int, string> eggTypeIdToEggGrade = eggTypes.ToDictionary(key => key.EggTypeId, val => val.Name);
             Dictionary<string, string> eggGradeToLocationName = eggGradeUnlocks.ToDictionary(key => key.Grade, val => val.UnlockLocation);
 
-            foreach (Monster monster in special) 
+            foreach (Monster monster in special)
             {
-                if (monsterNameToEggTypeId.TryGetValue(monster.Name, out int eggTypeId) && 
+                if (monsterNameToEggTypeId.TryGetValue(monster.Name, out int eggTypeId) &&
                     eggTypeIdToEggGrade.TryGetValue(eggTypeId, out string? eggGrade) &&
                     eggGradeToLocationName.TryGetValue(eggGrade, out string? locationName) &&
                     locationsByName.TryGetValue(locationName, out LocationProgression? locationProgression) &&
-                    monstersByLocation.TryGetValue(locationProgression, out HashSet<Monster>? monsterSet)) 
+                    monstersByLocation.TryGetValue(locationProgression, out HashSet<Monster>? monsterSet))
                 {
                     monsterSet.Add(monster);
                 }
@@ -422,7 +419,7 @@ namespace Yggdrasil.Main
             return monstersByLocation.OrderBy(tuple => tuple.Key.UnlockOrder).Select(tuple => tuple.Value).ToArray();
         }
 
-        public static HashSet<Monster> GetSpeciallyObtainedMonsters(HashSet<Monster> special, HashSet<Monster>[] eggOnlyMonsters) 
+        public static HashSet<Monster> GetSpeciallyObtainedMonsters(HashSet<Monster> special, HashSet<Monster>[] eggOnlyMonsters)
         {
             return special.Except(eggOnlyMonsters.Last()).ToHashSet();
         }
@@ -515,7 +512,7 @@ namespace Yggdrasil.Main
                 foreach (Monster monster in gameData.ScoutableMonsters[progress])
                     m_Acquirable[monster.ID] = true;
 
-                foreach(Monster monster in gameData.EggOnlyMonsters[progress])
+                foreach (Monster monster in gameData.EggOnlyMonsters[progress])
                     m_Acquirable[monster.ID] = true;
 
                 foreach (Monster monster in gameData.SpeciallyObtainedMonsters)
