@@ -14,19 +14,43 @@ namespace Yggdrasil.Main
 {
     public static partial class GameDataUtils
     {
+        /// <summary>
+        /// A record that contains all pertinent information for a Monster.
+        /// IDs are 0 indexed, so values are [0 - 525] inclusive for 526 total Monsters in the game.
+        /// </summary>
+        /// <param name="ID"></param>
+        /// <param name="Name"></param>
+        /// <param name="Family"></param>
+        /// <param name="Rank"></param>
         public sealed record Monster(int ID, string Name, FamilyType Family, RankType Rank);
 
+        /// <summary>
+        /// Ingredients are Monsters that are synthesized (consumed) and turned into a new monster.
+        /// </summary>
         public abstract record Ingredients;
+
+        /// <summary>
+        /// This type of synthesis involves only 2 Monsters.
+        /// </summary>
         public sealed record Parents : Ingredients
         {
             public Monster Parent1 { get; }
             public Monster Parent2 { get; }
 
+            /// <summary>
+            /// Ingredient Monsters are sorted to create canonicalized records.
+            /// </summary>
+            /// <param name="parent1"></param>
+            /// <param name="parent2"></param>
             public Parents(Monster parent1, Monster parent2)
             {
                 (Parent1, Parent2) = parent1.ID < parent2.ID ? (parent1, parent2) : (parent2, parent1);
             }
         }
+
+        /// <summary>
+        /// Grandparent synthesis is a synthesis in which 4 ingredients are turned into 1.
+        /// </summary>
         public sealed record Grandparents : Ingredients
         {
             public Monster Grandparent1 { get; }
@@ -34,6 +58,13 @@ namespace Yggdrasil.Main
             public Monster Grandparent3 { get; }
             public Monster Grandparent4 { get; }
 
+            /// <summary>
+            /// Ingredient monsters are also sorted to canconicalize.
+            /// </summary>
+            /// <param name="grandparent1"></param>
+            /// <param name="grandparent2"></param>
+            /// <param name="grandparent3"></param>
+            /// <param name="grandparent4"></param>
             public Grandparents(Monster grandparent1, Monster grandparent2, Monster grandparent3, Monster grandparent4)
             {
                 if (grandparent1.ID > grandparent2.ID)
@@ -64,11 +95,31 @@ namespace Yggdrasil.Main
             }
         }
 
+        /// <summary>
+        /// A synthesis combines ingredient Monsters to create a result Monster.
+        /// </summary>
+        /// <param name="ID"></param>
+        /// <param name="Ingredients"></param>
+        /// <param name="Result"></param>
         public sealed record Synthesis(int ID, Ingredients Ingredients, Monster Result)
         {
             public Synthesis(Ingredients Ingredients, Monster Result) : this(0, Ingredients, Result) { }
         }
 
+        /// <summary>
+        /// This record contains all of the pre-computed and cached data, meant to be used by the Solver.
+        /// The data is created once and re-used many times.
+        /// </summary>
+        /// <param name="MonstersbyId"></param>
+        /// <param name="MonstersByName"></param>
+        /// <param name="SynthesesById"></param>
+        /// <param name="SynthsByResult"></param>
+        /// <param name="SynthsByParent"></param>
+        /// <param name="DependenciesByResult"></param>
+        /// <param name="RelevantMonsters"></param>
+        /// <param name="ScoutableMonsters"></param>
+        /// <param name="EggOnlyMonsters"></param>
+        /// <param name="SpeciallyObtainedMonsters"></param>
         public sealed record GameData(
             // Array of size 526.
             // Given the Monster's ID, find its record.
@@ -111,6 +162,11 @@ namespace Yggdrasil.Main
              // Set of all Monsters that are not obtained through scouting, synthesizing, or eggs.
              HashSet<Monster> SpeciallyObtainedMonsters);
 
+        /// <summary>
+        /// Takes the raw MonsterJson records and turns them into the final Monster records.
+        /// </summary>
+        /// <param name="monstersJson"></param>
+        /// <returns></returns>
         public static IEnumerable<Monster> ToMonsters(this IEnumerable<MonsterJson> monstersJson)
         {
             foreach (var monsterJson in monstersJson)
@@ -130,6 +186,11 @@ namespace Yggdrasil.Main
             }
         }
 
+        /// <summary>
+        /// Creates a fixed size array that contains all 526 Monsters in the game, indexed by their ID (which starts at 0).
+        /// </summary>
+        /// <param name="monstersJson"></param>
+        /// <returns></returns>
         public static Monster[] CreateMonsters(this IEnumerable<MonsterJson> monstersJson) =>
             monstersJson
             .ToMonsters()
@@ -137,6 +198,12 @@ namespace Yggdrasil.Main
             .DistinctBy(monster => monster.ID)
             .ToArray();
 
+        /// <summary>
+        /// Reads the grandparent syntheses out of the json data.
+        /// </summary>
+        /// <param name="quadSynth"></param>
+        /// <param name="monstersByName"></param>
+        /// <returns></returns>
         public static Synthesis? GetGrandparentSynthesis(this GrandparentSynthesisJson quadSynth, IReadOnlyDictionary<string, Monster> monstersByName)
         {
             if (monstersByName.GetValueOrDefault(quadSynth.Parent1) is Monster parent1 &&
@@ -151,6 +218,10 @@ namespace Yggdrasil.Main
             return default;
         }
 
+        /// <summary>
+        /// Some recipes in the json records are groups of monsters (family and rank, instead of a particular monster).
+        /// </summary>
+        /// <returns></returns>
 
         [GeneratedRegex(@"\A\s*(\S+)\s+Family\s*\((\S+)\)\s*\z")]
         public static partial Regex FamilyRankRegex();
@@ -167,9 +238,24 @@ namespace Yggdrasil.Main
             return default;
         }
 
+        /// <summary>
+        /// Returns all monsters that match a family, and are of a certain rank or below.
+        /// </summary>
+        /// <param name="allMonsters"></param>
+        /// <param name="family"></param>
+        /// <param name="rank"></param>
+        /// <returns></returns>
         public static IEnumerable<Monster> GetMatches(this IEnumerable<Monster> allMonsters, FamilyType family, RankType rank) =>
             allMonsters.Where(monster => family == monster.Family && monster.Rank <= rank);
 
+        /// <summary>
+        /// Returns all combinations of monsters from 2 families, where either monster is of a certain rank, and the other is that rank or lower.
+        /// </summary>
+        /// <param name="allMonsters"></param>
+        /// <param name="family1"></param>
+        /// <param name="family2"></param>
+        /// <param name="rank"></param>
+        /// <returns></returns>
         public static IEnumerable<Parents> GetMatches(this IEnumerable<Monster> allMonsters, FamilyType family1, FamilyType family2, RankType rank)
         {
             foreach (Monster monster1 in allMonsters)
@@ -190,6 +276,17 @@ namespace Yggdrasil.Main
             }
         }
 
+        /// <summary>
+        /// Given the recipes from the json, canonicalizes them to pairs of concrete monsters.
+        /// Recipes in the json have this form:
+        /// Some monster * some monster
+        /// Some monster * any monster from some Family
+        /// Any monster from some family * any monster from some other family, where either one has a certain rank
+        /// All of these are flattened to: some monster * some monster.
+        /// </summary>
+        /// <param name="parentFusionJson"></param>
+        /// <param name="monstersByName"></param>
+        /// <returns></returns>
         public static IEnumerable<Synthesis> GetAllParentSyntheses(this ParentSynthesisJson parentFusionJson, IReadOnlyDictionary<string, Monster> monstersByName)
         {
             if (monstersByName.GetValueOrDefault(parentFusionJson.Result) is Monster result)
@@ -228,6 +325,12 @@ namespace Yggdrasil.Main
             }
         }
 
+        /// <summary>
+        /// Gets all Syntheses (Parent and Grandparent) from the json data.
+        /// </summary>
+        /// <param name="syntheses"></param>
+        /// <param name="monstersByName"></param>
+        /// <returns></returns>
         public static IEnumerable<Synthesis> CreateAllSyntheses(this IEnumerable<SynthesisJson> syntheses, IReadOnlyDictionary<string, Monster> monstersByName)
         {
             foreach (SynthesisJson synth in syntheses)
@@ -247,10 +350,27 @@ namespace Yggdrasil.Main
             }
         }
 
+        /// <summary>
+        /// Remove any syntheses where the result is also in the ingredients.
+        /// </summary>
+        /// <param name="synth"></param>
+        /// <returns></returns>
         public static bool PruneRedundant(Synthesis synth) => synth.GetIngredients().All(monster => monster != synth.Result);
 
+        /// <summary>
+        /// Creates a fixed size array of empty sets.
+        /// </summary>
+        /// <typeparam name="T"></typeparam>
+        /// <param name="count"></param>
+        /// <returns></returns>
         public static HashSet<T>[] CreateEmptySets<T>(int count) => Enumerable.Repeat(() => new HashSet<T>(), count).Select(factory => factory()).ToArray();
 
+        /// <summary>
+        /// Creates an array that, when indexed by a Monster's ID, returns the set of all syntheses in which the monster is a result.
+        /// </summary>
+        /// <param name="synths"></param>
+        /// <param name="monsterCount"></param>
+        /// <returns></returns>
         public static HashSet<Synthesis>[] GetSynthsByResult(this IEnumerable<Synthesis> synths, int monsterCount)
         {
             HashSet<Synthesis>[] synthSets = CreateEmptySets<Synthesis>(monsterCount);
@@ -261,6 +381,12 @@ namespace Yggdrasil.Main
             return synthSets;
         }
 
+        /// <summary>
+        /// Creates an array that, when indexed by a Monster's ID, returns the set of all syntheses in which the monster is an ingredient.
+        /// </summary>
+        /// <param name="synths"></param>
+        /// <param name="monsterCount"></param>
+        /// <returns></returns>
         public static HashSet<Synthesis>[] GetSynthsByParent(this IEnumerable<Synthesis> synths, int monsterCount)
         {
             HashSet<Synthesis>[] synthSets = CreateEmptySets<Synthesis>(monsterCount);
@@ -274,6 +400,11 @@ namespace Yggdrasil.Main
             return synthSets;
         }
 
+        /// <summary>
+        /// Takes the ingredients of a synthesis and flattens them into an IEnumerable.
+        /// </summary>
+        /// <param name="synthesis"></param>
+        /// <returns></returns>
         public static IEnumerable<Monster> GetIngredients(this Synthesis synthesis)
         {
             if (synthesis.Ingredients is Parents parents)
@@ -290,8 +421,19 @@ namespace Yggdrasil.Main
             }
         }
 
+        /// <summary>
+        /// Takes an IEnumerable of Syntheses, and returns a set of all the ingredients from all the Syntheses.
+        /// </summary>
+        /// <param name="syntheses"></param>
+        /// <returns></returns>
         public static HashSet<Monster> FlattenSyntheses(IEnumerable<Synthesis> syntheses) => syntheses.SelectMany(GetIngredients).ToHashSet();
 
+        /// <summary>
+        /// Creates the set of all monsters that are in a Monster's fusion graph.
+        /// </summary>
+        /// <param name="monsters"></param>
+        /// <param name="monster"></param>
+        /// <returns></returns>
         public static HashSet<Monster> GetAllRelevantMonsters(IReadOnlyList<HashSet<Monster>> monsters, Monster monster)
         {
             HashSet<Monster> relevantMonsters = [monster];
@@ -342,6 +484,11 @@ namespace Yggdrasil.Main
             return monstersByLocation.OrderBy(tuple => tuple.Key.UnlockOrder).Select(tuple => tuple.Value).ToArray();
         }
 
+        /// <summary>
+        /// Applies each set to the one prior, to mirror how unlocking new areas in the games adds more monsters that can be acquired on top of ones from prior areas.
+        /// </summary>
+        /// <param name="monsterSets"></param>
+        /// <returns></returns>
         public static HashSet<Monster>[] UnionSets(this IEnumerable<HashSet<Monster>> monsterSets)
         {
             List<HashSet<Monster>> unionedSets = [];
@@ -356,7 +503,7 @@ namespace Yggdrasil.Main
 
         /// <summary>
         /// These are Monsters that cannot be scouted or synthesized.
-        /// This means they either come from eggs only, or are acquired in a special way.
+        /// This means they either come from eggs only or are acquired in a special way.
         /// </summary>
         /// <param name="monstersById"></param>
         /// <param name="scoutableMonsters"></param>
@@ -368,6 +515,15 @@ namespace Yggdrasil.Main
             .Where(monster => !synthesizableMonsters.Contains(monster))
             .ToHashSet();
 
+        /// <summary>
+        /// Gets the egg only monsters that are unlocked in each area in the game.
+        /// </summary>
+        /// <param name="special"></param>
+        /// <param name="locationProgressionsJson"></param>
+        /// <param name="monstersJson"></param>
+        /// <param name="eggTypes"></param>
+        /// <param name="eggGradeUnlocks"></param>
+        /// <returns></returns>
         public static HashSet<Monster>[] GetEggOnlyPerLocation(
             HashSet<Monster> special,
             IEnumerable<LocationProgression> locationProgressionsJson,
@@ -397,23 +553,53 @@ namespace Yggdrasil.Main
             return monstersByLocation.OrderBy(tuple => tuple.Key.UnlockOrder).Select(tuple => tuple.Value).ToArray();
         }
 
+        /// <summary>
+        /// Gets monsters that cannot be obtained from synthing, scouting or eggs.
+        /// </summary>
+        /// <param name="special"></param>
+        /// <param name="eggOnlyMonsters"></param>
+        /// <returns></returns>
         public static HashSet<Monster> GetSpeciallyObtainedMonsters(HashSet<Monster> special, HashSet<Monster>[] eggOnlyMonsters)
         {
             return special.Except(eggOnlyMonsters.Last()).ToHashSet();
         }
 
-        public static IEnumerable<Synthesis> FilterSynths(this IEnumerable<Synthesis> synths, HashSet<Monster> filters) 
+        /// <summary>
+        /// Filter out Syntheses in which the ingredients belong to some set. Does not filter if the filter removes everything.
+        /// </summary>
+        /// <param name="synths"></param>
+        /// <param name="filters"></param>
+        /// <returns></returns>
+        public static IEnumerable<Synthesis> FilterSynths(this IEnumerable<Synthesis> synths, HashSet<Monster> filters)
         {
             IEnumerable<Synthesis> filteredSynths = synths.Where(synth => synth.GetIngredients().All(monster => !filters.Contains(monster)));
             return filteredSynths.Any() ? filteredSynths : synths;
         }
 
+        /// <summary>
+        /// Removes syntheses that contain egg only or special obtain monsters as ingredients.
+        /// Does not remove syntheses for monsters that can only be synthesized with egg only or special obtain monsters as ingredients.
+        /// </summary>
+        /// <param name="synths"></param>
+        /// <param name="eggOnlyMonsters"></param>
+        /// <param name="specialMonsters"></param>
+        /// <returns></returns>
         public static HashSet<Synthesis> RemoveRedundantSpecialSynths(this IEnumerable<Synthesis> synths, HashSet<Monster> eggOnlyMonsters, HashSet<Monster> specialMonsters)
         {
             Dictionary<Monster, HashSet<Synthesis>> synthsByResult = synths.GroupBy(key => key.Result).ToDictionary(group => group.Key, group => group.ToHashSet());
             return synthsByResult.SelectMany(pair => pair.Value.FilterSynths(specialMonsters).FilterSynths(eggOnlyMonsters)).ToHashSet();
         }
 
+        /// <summary>
+        /// Creates a pre-computed cache of data meant to be created once and used to optimize the Solver.
+        /// </summary>
+        /// <param name="monsterLocationsJson"></param>
+        /// <param name="synthesesJson"></param>
+        /// <param name="monstersJson"></param>
+        /// <param name="locationProgressionsJson"></param>
+        /// <param name="eggTypesJson"></param>
+        /// <param name="eggGradeUnlocksJson"></param>
+        /// <returns></returns>
         public static GameData GetGameData(
             IEnumerable<MonsterLocationJson> monsterLocationsJson,
             IEnumerable<SynthesisJson> synthesesJson,
@@ -442,6 +628,10 @@ namespace Yggdrasil.Main
             return new GameData(monstersById, monstersByName, synthsById, synthsByResult, synthsByParent, dependenciesByResult, relevantMonsters, scoutableMonsters, eggOnlyMonsters, speciallyObtainedMonsters);
         }
 
+        /// <summary>
+        /// Helper method that creates GameData from the json sources.
+        /// </summary>
+        /// <returns></returns>
         public static GameData GetGameData() => GameDataUtils.GetGameData(
                 MonsterLocationsJsonUtils.GetMonsterLocationsJson(),
                 SynthesesJsonUtils.GetSynths(),
@@ -450,6 +640,12 @@ namespace Yggdrasil.Main
                 EggTypeJsonUtils.GetEggTypesJson(),
                 EggGradeUnlockJsonUtils.GetEggGradeUnlocksJson());
 
+        /// <summary>
+        /// Helper method that turns a Dictionary containing just monster names, into a proper inventory (Dictionary<Monster, int>).
+        /// </summary>
+        /// <param name="monstersByName"></param>
+        /// <param name="nameInventory"></param>
+        /// <returns></returns>
         public static Dictionary<Monster, int> InventoryFromNames(this Dictionary<string, Monster> monstersByName, Dictionary<string, int> nameInventory)
         {
             Dictionary<Monster, int> inventory = [];
@@ -463,6 +659,11 @@ namespace Yggdrasil.Main
             return inventory;
         }
 
+        /// <summary>
+        /// Counts how many of each ingredient is required for a Synthesis.
+        /// </summary>
+        /// <param name="synth"></param>
+        /// <returns></returns>
         public static Dictionary<Monster, int> IngredientCounts(this Synthesis synth) => synth.GetIngredients().GroupBy(monster => monster).ToDictionary(group => group.Key, group => group.Count());
 
         public sealed class Estimator

@@ -10,12 +10,44 @@ namespace Yggdrasil.Main
     {
         public enum AcquireType
         {
+            /// <summary>
+            /// This is an action in which a player scouts one Monster. The Monster is added to the player's Inventory.
+            /// The more copies of a certain Monster the player has in their inventory, the harder it gets to scout more copies of that Monster.
+            /// </summary>
             Scout,
+
+            /// <summary>
+            /// This is an action in which a player searches for an egg that contains a Monster.
+            /// This should only ever be used for Monsters that are required as Ingredients for Syntheses, but could only be acquired from eggs, and from no other method.
+            /// Example Monster: Ethereal Serpent. Cannot be synthesized (no recipe), and cannot be scouted (no location). But is in eggs.
+            /// </summary>
             Egg,
+
+            /// <summary>
+            /// This is an action in which a player does something special to obtain a monster.
+            /// Fuzzy is the only monster that is obtained this way.
+            /// This is basically a catch-all for any monster that cannot be obtained from scouting, fusion, or eggs, at any point in the game.
+            /// </summary>
             Special
         }
+
+        /// <summary>
+        /// An in game action.
+        /// </summary>
         public abstract record GameAction;
+
+        /// <summary>
+        /// This is an action in which the player acquires a monster through some method.
+        /// </summary>
+        /// <param name="Monster"></param>
+        /// <param name="AcquireType"></param>
         public sealed record AcquireAction(Monster Monster, AcquireType AcquireType) : GameAction;
+
+        /// <summary>
+        /// This is an action in which a player synthesizes either 2 or 4 Ingredient Monsters to create a new Result Monster.
+        /// The ingredients are consumed from the Inventory and the Result is added to the Inventory.
+        /// </summary>
+        /// <param name="Synthesis"></param>
         public sealed record SynthAction(Synthesis Synthesis) : GameAction;
 
         public sealed record History(GameAction GameAction, Node Previous);
@@ -119,7 +151,7 @@ namespace Yggdrasil.Main
                             {
                                 queue.Enqueue(ingredient);
                             }
-                        }                        
+                        }
                     }
                 }
                 else if (eggOnlyMonsters.Contains(monster))
