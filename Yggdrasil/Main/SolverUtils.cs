@@ -1,7 +1,5 @@
-﻿using System;
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Linq;
-using System.Runtime.Serialization;
 using static Yggdrasil.Main.GameDataUtils;
 
 namespace Yggdrasil.Main
@@ -49,6 +47,11 @@ namespace Yggdrasil.Main
         /// </summary>
         /// <param name="Synthesis"></param>
         public sealed record SynthAction(Synthesis Synthesis) : GameAction;
+
+
+
+
+
 
         public sealed record History(GameAction GameAction, Node Previous);
         public sealed record Node(Inventory Inventory, History? History);
