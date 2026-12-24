@@ -230,6 +230,7 @@ namespace Yggdrasil.Main
         {
             Match match = FamilyRankRegex().Match(synthesis);
             if (match.Success &&
+                match.Groups.Count == 3 &&
                 Enum.TryParse(match.Groups[1].Value, out FamilyType family) &&
                 Enum.TryParse(match.Groups[2].Value, out RankType rank))
             {
