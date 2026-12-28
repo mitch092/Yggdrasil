@@ -1,5 +1,6 @@
 ﻿using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using static Yggdrasil.Main.GameDataUtils;
 
 namespace Yggdrasil.Main
@@ -186,6 +187,82 @@ namespace Yggdrasil.Main
                 actions.Reverse();
             }
             return actions;
+        }
+
+        public static (Synthesis, Inventory)? GetFirstPerformableSynthesis(Synthesis[] relevantFusions, Inventory inventory)
+        {
+            foreach (Synthesis relevantFusion in relevantFusions.Where(synth => inventory[synth.Result.ID] < 2))
+            {
+                if (inventory.TrySynthesize(relevantFusion) is Inventory newInventory)
+                {
+                    return (relevantFusion, newInventory);
+                }
+            }
+            return default;
+        }
+
+        public static AcquireAction? GetFirstAcquireAction(GameData gameData, Inventory inventory, Monster targetMonster, int progressLevel)
+        {
+            HashSet<Monster> visited = [targetMonster];
+            Queue<Monster> queue = new();
+            queue.Enqueue(targetMonster);
+
+            while (queue.TryDequeue(out Monster? monster))
+            {
+                if (inventory[monster.ID] > 0)
+                {
+                    inventory[monster.ID]--;
+                }
+                else if (gameData.LocationProgressIdtoScoutableMonsters[progressLevel].Contains(monster))
+                {
+                    return new AcquireAction(monster, AcquireType.Scout);
+                }
+                else if (gameData.LocationProgressIdToEggOnlyMonsters[progressLevel].Contains(monster))
+                {
+                    return new AcquireAction(monster, AcquireType.Egg);
+                }
+                else if (gameData.SpeciallyObtainedMonsters.Contains(monster))
+                {
+                    return new AcquireAction(monster, AcquireType.Special);
+                }
+                else
+                {
+                    foreach (Monster ingredient in gameData.ResultMonsterIdToAllIngredients[monster.ID])
+                    {
+                        if (visited.Add(ingredient))
+                        {
+                            queue.Enqueue(ingredient);
+                        }
+                    }
+                }
+            }
+
+            return default;
+        }
+
+        public static IEnumerable<GameAction> Solve2(GameData gameData, Dictionary<string, int> nameInventory, string targetMonsterName, int progressLevel)
+        {
+            if (gameData.MonsterNameToMonster.TryGetValue(targetMonsterName, out Monster? targetMonster))
+            {
+                Inventory inventory = gameData.MonsterNameToMonster.InventoryFromNames(nameInventory).FromDict();
+
+                HashSet<Monster> allAncestors = gameData.ResultMonsterIdToAllAncestors[targetMonster.ID];
+                Synthesis[] relevantFusions = allAncestors.SelectMany(ancestor => gameData.ResultMonsterIdToSynths[ancestor.ID]).Distinct().ToArray();
+
+                while (inventory[targetMonster.ID] < 1)
+                {
+                    if (GetFirstPerformableSynthesis(relevantFusions, inventory) is (Synthesis synth, Inventory newInventory))
+                    {
+                        inventory = newInventory;
+                        yield return new SynthAction(synth);
+                    }
+                    else if (GetFirstAcquireAction(gameData, inventory, targetMonster, progressLevel) is AcquireAction action)
+                    {
+                        inventory[action.Monster.ID]++;
+                        yield return action;
+                    }
+                }
+            }
         }
     }
 }

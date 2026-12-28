@@ -180,6 +180,14 @@ namespace Tests
         //}
 
         [TestMethod]
+        public void TestSolver2()
+        {
+            GameData gameData = GameDataUtils.GetGameData();
+            List<GameAction> gameActions = SolverUtils.Solve2(gameData, new Dictionary<string, int>(), "Behemoth Slime", 0).Take(100).ToList();
+            Assert.IsNotEmpty(gameActions);
+        }
+
+        [TestMethod]
         public void TestEstimateCost()
         {
             GameData gameData = GameDataUtils.GetGameData();
