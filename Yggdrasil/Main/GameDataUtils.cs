@@ -155,12 +155,12 @@ namespace Yggdrasil.Main
             // Given the LocationProgress ID, returns all Monsters that can be scouted at that point in the game.
             HashSet<Monster>[] ScoutableMonsters,
 
-             // Array of size 35.
-             // Given the LocationProgress ID, returns all Monsters that can only be acquired from eggs at that point in the game.
-             HashSet<Monster>[] EggOnlyMonsters,
+            // Array of size 35.
+            // Given the LocationProgress ID, returns all Monsters that can only be acquired from eggs at that point in the game.
+            HashSet<Monster>[] EggOnlyMonsters,
 
-             // Set of all Monsters that are not obtained through scouting, synthesizing, or eggs.
-             HashSet<Monster> SpeciallyObtainedMonsters);
+            // Set of all Monsters that are not obtained through scouting, synthesizing, or eggs.
+            HashSet<Monster> SpeciallyObtainedMonsters);
 
         /// <summary>
         /// Takes the raw MonsterJson records and turns them into the final Monster records.
