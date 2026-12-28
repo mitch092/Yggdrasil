@@ -189,6 +189,12 @@ namespace Yggdrasil.Main
             return actions;
         }
 
+        /// <summary>
+        /// Return the first fusion action that can be performed.
+        /// </summary>
+        /// <param name="relevantFusions"></param>
+        /// <param name="inventory"></param>
+        /// <returns></returns>
         public static (Synthesis, Inventory)? GetFirstPerformableSynthesis(Synthesis[] relevantFusions, Inventory inventory)
         {
             foreach (Synthesis relevantFusion in relevantFusions.Where(synth => inventory[synth.Result.ID] < 2))
@@ -201,6 +207,14 @@ namespace Yggdrasil.Main
             return default;
         }
 
+        /// <summary>
+        /// Return the first acuireq action that can be performed.
+        /// </summary>
+        /// <param name="gameData"></param>
+        /// <param name="inventory"></param>
+        /// <param name="targetMonster"></param>
+        /// <param name="progressLevel"></param>
+        /// <returns></returns>
         public static AcquireAction? GetFirstAcquireAction(GameData gameData, Inventory inventory, Monster targetMonster, int progressLevel)
         {
             HashSet<Monster> visited = [targetMonster];
