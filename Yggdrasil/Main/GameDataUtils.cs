@@ -390,6 +390,33 @@ namespace Yggdrasil.Main
         public static bool PruneRedundant(Synthesis synth) => synth.GetIngredients().All(monster => monster != synth.Result);
 
         /// <summary>
+        /// Some Syntheses are duplicated, with the duplicates differing only in their special ingredient flags.
+        /// This method removes duplicate syntheses, by keeping special syntheses if they duplicate non-special ones.
+        /// </summary>
+        /// <param name="synths"></param>
+        /// <returns></returns>
+        public static HashSet<Synthesis> PruneDuplicateSpecialSyntheses(this IEnumerable<Synthesis> synths) 
+        {
+            HashSet<Synthesis> synthSets = synths.ToHashSet();
+            foreach (Synthesis synth in synths) 
+            {
+                if (synth.Ingredients is Parents parents) 
+                {
+                    if (parents.Parent1IsSpecial && parents.Parent2IsSpecial) 
+                    {
+                        synthSets.Remove(synth with { Ingredients = new Parents(parents.Parent1, parents.Parent2, true, false) });
+                        synthSets.Remove(synth with { Ingredients = new Parents(parents.Parent1, parents.Parent2, false, true) });
+                    }
+                    if (parents.Parent1IsSpecial || parents.Parent2IsSpecial)
+                    {
+                        synthSets.Remove(synth with { Ingredients = new Parents(parents.Parent1, parents.Parent2, false, false) });
+                    }
+                }
+            }
+            return synthSets;
+        }
+
+        /// <summary>
         /// Creates a fixed size array of empty sets.
         /// </summary>
         /// <typeparam name="T"></typeparam>
@@ -677,7 +704,7 @@ namespace Yggdrasil.Main
             Dictionary<string, Monster> monsterNameToMonster = monsterIdToMonster.ToDictionary(monster => monster.Name);
             HashSet<Monster>[] locationProgressIdToScoutableMonsters = GetMonstersPerLocation(monsterNameToMonster, locationProgressionsJson, monsterLocationsJson).UnionSets();
 
-            Synthesis[] synthsBeforePruningSpecials = synthesesJson.CreateAllSyntheses(monsterNameToMonster).Distinct().Where(PruneRedundant).ToArray();
+            Synthesis[] synthsBeforePruningSpecials = synthesesJson.CreateAllSyntheses(monsterNameToMonster).Distinct().Where(PruneRedundant).PruneDuplicateSpecialSyntheses().ToArray();
             HashSet<Monster> synthesisableMonsters = synthsBeforePruningSpecials.Select(synth => synth.Result).ToHashSet();
             HashSet<Monster> specialMonsters = GetSpecialMonsters(monsterIdToMonster, locationProgressIdToScoutableMonsters.Last(), synthesisableMonsters);
             HashSet<Monster>[] locationProgressIdToEggOnlyMonsters = GetEggOnlyPerLocation(specialMonsters, locationProgressionsJson, monstersJson, eggTypesJson, eggGradeUnlocksJson).UnionSets();
