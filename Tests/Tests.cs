@@ -131,8 +131,11 @@ namespace Tests
         public void TestReverseSearch()
         {
             GameData gamedata = GameDataUtils.GetGameData();
-            HashSet<Monster> resultSet = gamedata.IngredientMonsterIdToResultMonsters[gamedata.MonsterNameToMonster["Behemoth Slime"].ID];
+            HashSet<Monster> resultSet = gamedata.SpecialIngredientMonsterIdToResultMonsters[gamedata.MonsterNameToMonster["Behemoth Slime"].ID];
+            Assert.HasCount(3, resultSet);
             Assert.Contains(gamedata.MonsterNameToMonster["King Slime"], resultSet);
+            Assert.Contains(gamedata.MonsterNameToMonster["King Bubble Slime"], resultSet);
+            Assert.Contains(gamedata.MonsterNameToMonster["Beshemoth Slime"], resultSet);
         }
 
         [TestMethod]

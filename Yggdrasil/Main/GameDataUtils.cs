@@ -30,26 +30,46 @@ namespace Yggdrasil.Main
         public abstract record Ingredients;
 
         /// <summary>
-        /// This type of synthesis involves only 2 Monsters.
+        /// This type of synthesis involves only 2 Monsters. 
+        /// Parent1IsSpecial and Parent2IsSpecial determine if the parents of this Ingredients object
+        /// were hardcoded in the recipe (and not from a constraint).
         /// </summary>
         public sealed record Parents : Ingredients
         {
             public Monster Parent1 { get; }
             public Monster Parent2 { get; }
+            public bool Parent1IsSpecial { get; }
+            public bool Parent2IsSpecial { get; }
 
             /// <summary>
             /// Ingredient Monsters are sorted to create canonicalized records.
             /// </summary>
             /// <param name="parent1"></param>
             /// <param name="parent2"></param>
-            public Parents(Monster parent1, Monster parent2)
+            /// <param name="parent1IsSpecial"></param>
+            /// <param name="parent2IsSpecial"></param>
+            public Parents(Monster parent1, Monster parent2, bool parent1IsSpecial, bool parent2IsSpecial)
             {
-                (Parent1, Parent2) = parent1.ID < parent2.ID ? (parent1, parent2) : (parent2, parent1);
+                if (parent1.ID < parent2.ID)
+                {
+                    Parent1 = parent1;
+                    Parent2 = parent2;
+                    Parent1IsSpecial = parent1IsSpecial;
+                    Parent2IsSpecial = parent2IsSpecial;
+                }
+                else 
+                {
+                    Parent1 = parent2;
+                    Parent2 = parent1;
+                    Parent1IsSpecial = parent2IsSpecial;
+                    Parent2IsSpecial = parent1IsSpecial;
+                }
             }
         }
 
         /// <summary>
         /// Grandparent synthesis is a synthesis in which 4 ingredients are turned into 1.
+        /// All 4 ingredients are special, because grandparent recipes never use constraints.
         /// </summary>
         public sealed record Grandparents : Ingredients
         {
@@ -145,9 +165,9 @@ namespace Yggdrasil.Main
 
             // Array of size 526.
             // Given the Monster's ID, find the set of all monsters that result from fusions that use this ingredient.
-            // This is also known as "reverse search".
+            // This is also known as "reverse search". Only considers special ingredients, not constraint based ones.
             // i.e., Behemoth Slime => [King Slime]
-            HashSet<Monster>[] IngredientMonsterIdToResultMonsters,
+            HashSet<Monster>[] SpecialIngredientMonsterIdToResultMonsters,
 
             // Array of size 526
             // Given the Monster's ID, returns all of its possible parents or grandparents.
@@ -275,7 +295,8 @@ namespace Yggdrasil.Main
                         {
                             if ((monster1.Rank == rank && monster2.Rank <= rank) || (monster1.Rank <= rank && monster2.Rank == rank))
                             {
-                                yield return new Parents(monster1, monster2);
+                                // Both parents are not special, as they are generated from a constraint involving family and rank.
+                                yield return new Parents(monster1, monster2, false, false);
                             }
                         }
                     }
@@ -302,13 +323,15 @@ namespace Yggdrasil.Main
                 {
                     if (monstersByName.GetValueOrDefault(parentFusionJson.Parent2) is Monster parent2)
                     {
-                        yield return new Synthesis(new Parents(parent1, parent2), result);
+                        // Both parent ingredients were hardcoded in the recipe.
+                        yield return new Synthesis(new Parents(parent1, parent2, true, true), result);
                     }
                     else if (GetFamilyRank(parentFusionJson.Parent2) is (FamilyType family, RankType rank))
                     {
                         foreach (Monster familyRankMatch in monstersByName.Values.GetMatches(family, parent1.Rank))
                         {
-                            yield return new Synthesis(new Parents(parent1, familyRankMatch), result);
+                            // Only one parent ingredient was hardcoded in the recipe, the other was a constraint.
+                            yield return new Synthesis(new Parents(parent1, familyRankMatch, true, false), result);
                         }
                     }
                 }
@@ -318,13 +341,15 @@ namespace Yggdrasil.Main
                     {
                         foreach (Monster familyRankMatch in monstersByName.Values.GetMatches(family, parent2.Rank))
                         {
-                            yield return new Synthesis(new Parents(parent2, familyRankMatch), result);
+                            // Only one parent ingredient was hardcoded in the recipe, the other was a constraint.
+                            yield return new Synthesis(new Parents(parent2, familyRankMatch, true, false), result);
                         }
                     }
                     else if (GetFamilyRank(parentFusionJson.Parent2) is (FamilyType family2, RankType _))
                     {
                         foreach (Parents parents in monstersByName.Values.GetMatches(family, family2, rank))
                         {
+                            // Neither parent was hardcoded in the recipe. They were both derived from constraints involving family and rank.
                             yield return new Synthesis(parents, result);
                         }
                     }
@@ -375,13 +400,13 @@ namespace Yggdrasil.Main
         /// <summary>
         /// Creates an array that, when indexed by a Monster's ID, returns the set of all syntheses in which the monster is a result.
         /// </summary>
-        /// <param name="synths"></param>
+        /// <param name="allSynths"></param>
         /// <param name="monsterCount"></param>
         /// <returns></returns>
-        public static HashSet<Synthesis>[] GetSynthsByResult(this IEnumerable<Synthesis> synths, int monsterCount)
+        public static HashSet<Synthesis>[] GetSynthsByResult(this IEnumerable<Synthesis> allSynths, int monsterCount)
         {
             HashSet<Synthesis>[] synthSets = CreateEmptySets<Synthesis>(monsterCount);
-            foreach (Synthesis synth in synths)
+            foreach (Synthesis synth in allSynths)
             {
                 synthSets[synth.Result.ID].Add(synth);
             }
@@ -391,13 +416,13 @@ namespace Yggdrasil.Main
         /// <summary>
         /// Creates an array that, when indexed by a Monster's ID, returns the set of all syntheses in which the monster is an ingredient.
         /// </summary>
-        /// <param name="synths"></param>
+        /// <param name="allSynths"></param>
         /// <param name="monsterCount"></param>
         /// <returns></returns>
-        public static HashSet<Synthesis>[] GetSynthsByParent(this IEnumerable<Synthesis> synths, int monsterCount)
+        public static HashSet<Synthesis>[] GetSynthsByParent(this IEnumerable<Synthesis> allSynths, int monsterCount)
         {
             HashSet<Synthesis>[] synthSets = CreateEmptySets<Synthesis>(monsterCount);
-            foreach (Synthesis synth in synths)
+            foreach (Synthesis synth in allSynths)
             {
                 foreach (Monster monster in GetIngredients(synth))
                 {
@@ -405,6 +430,39 @@ namespace Yggdrasil.Main
                 }
             }
             return synthSets;
+        }
+
+        /// <summary>
+        /// Given an ingredient monster's ID, return the set of result monsters from all special fusions that use the ingredient.
+        /// </summary>
+        /// <param name="synths"></param>
+        /// <param name="monsterCount"></param>
+        /// <returns></returns>
+        public static HashSet<Monster>[] GetResultsBySpecialIngredient(this IEnumerable<Synthesis> synths, int monsterCount)
+        {
+            HashSet<Monster>[] monsterSets = CreateEmptySets<Monster>(monsterCount);
+            foreach (Synthesis synth in synths)
+            {
+                if (synth.Ingredients is Grandparents grandparents)
+                {
+                    monsterSets[grandparents.Grandparent1.ID].Add(synth.Result);
+                    monsterSets[grandparents.Grandparent2.ID].Add(synth.Result);
+                    monsterSets[grandparents.Grandparent3.ID].Add(synth.Result);
+                    monsterSets[grandparents.Grandparent4.ID].Add(synth.Result);
+                }
+                else if (synth.Ingredients is Parents parents) 
+                {
+                    if (parents.Parent1IsSpecial) 
+                    {
+                        monsterSets[parents.Parent1.ID].Add(synth.Result);
+                    }
+                    if (parents.Parent2IsSpecial) 
+                    {
+                        monsterSets[parents.Parent2.ID].Add(synth.Result);
+                    }
+                }
+            }
+            return monsterSets;
         }
 
         /// <summary>
@@ -628,7 +686,7 @@ namespace Yggdrasil.Main
             Synthesis[] synthIdToSynth = synthsBeforePruningSpecials.RemoveRedundantSpecialSynths(locationProgressIdToEggOnlyMonsters.Last(), speciallyObtainedMonsters).Select((synth, id) => synth with { ID = id }).ToArray();
             HashSet<Synthesis>[] resultMonsterIdToSynths = synthIdToSynth.GetSynthsByResult(monsterIdToMonster.Length);
             HashSet<Synthesis>[] ingredientMonsterIdToSynths = synthIdToSynth.GetSynthsByParent(monsterIdToMonster.Length);
-            HashSet<Monster>[] ingredientMonsterIdToResultMonsters = ingredientMonsterIdToSynths.Select(synthSet => synthSet.Select(synth => synth.Result).ToHashSet()).ToArray();
+            HashSet<Monster>[] specialIngredientMonsterIdToResultMonsters = synthIdToSynth.GetResultsBySpecialIngredient(monsterIdToMonster.Length);
 
             HashSet<Monster>[] resultMonsterIdToAllIngredients = resultMonsterIdToSynths.Select(FlattenSyntheses).ToArray();
             HashSet<Monster>[] resultMonsterIdToAllAncestors = monsterIdToMonster.Select(monster => GetAllAncestorMonsters(resultMonsterIdToAllIngredients, monster)).ToArray();
@@ -639,7 +697,7 @@ namespace Yggdrasil.Main
                 synthIdToSynth,
                 resultMonsterIdToSynths,
                 ingredientMonsterIdToSynths,
-                ingredientMonsterIdToResultMonsters,
+                specialIngredientMonsterIdToResultMonsters,
                 resultMonsterIdToAllIngredients,
                 resultMonsterIdToAllAncestors,
                 locationProgressIdToScoutableMonsters,
