@@ -128,7 +128,7 @@ namespace Tests
         }
 
         [TestMethod]
-        public void TestReverseSolver()
+        public void TestReverseSearch()
         {
             GameData gamedata = GameDataUtils.GetGameData();
             HashSet<Monster> resultSet = gamedata.IngredientMonsterIdToResultMonsters[gamedata.MonsterNameToMonster["Behemoth Slime"].ID];
