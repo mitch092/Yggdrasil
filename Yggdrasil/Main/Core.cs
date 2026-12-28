@@ -26982,57 +26982,63 @@ namespace Yggdrasil.Main
         /// This record contains all of the pre-computed and cached data, meant to be used by the Solver.
         /// The data is created once and re-used many times.
         /// </summary>
-        /// <param name="MonstersbyId"></param>
-        /// <param name="MonstersByName"></param>
-        /// <param name="SynthesesById"></param>
-        /// <param name="SynthsByResult"></param>
-        /// <param name="SynthsByParent"></param>
-        /// <param name="DependenciesByResult"></param>
-        /// <param name="RelevantMonsters"></param>
-        /// <param name="ScoutableMonsters"></param>
-        /// <param name="EggOnlyMonsters"></param>
+        /// <param name="MonsterIdToMonster"></param>
+        /// <param name="MonsterNameToMonster"></param>
+        /// <param name="SynthIdToSynth"></param>
+        /// <param name="ResultMonsterIdToSynths"></param>
+        /// <param name="IngredientMonsterIdToSynths"></param>
+        /// <param name="ResultMonsterIdToAllIngredients"></param>
+        /// <param name="ResultMonsterIdToAllAncestors"></param>
+        /// <param name="LocationProgressIdtoScoutableMonsters"></param>
+        /// <param name="LocationProgressIdToEggOnlyMonsters"></param>
         /// <param name="SpeciallyObtainedMonsters"></param>
         public sealed record GameData(
             // Array of size 526.
             // Given the Monster's ID, find its record.
-            Monster[] MonstersbyId,
+            Monster[] MonsterIdToMonster,
 
             // Dictionary of size 526.
             // Given the Monster's name, find its record.
-            Dictionary<string, Monster> MonstersByName,
+            Dictionary<string, Monster> MonsterNameToMonster,
 
             // Array of size 166307.
             // Given the Synthesis's ID, find its record.
-            Synthesis[] SynthesesById,
+            Synthesis[] SynthIdToSynth,
 
             // Array of size 526.
             // Given the Monster's ID, find all syntheses that produce Monster.
             // i.e. King Slime => ((Behemoth Slime, Behemoth Slime), King Slime)
-            HashSet<Synthesis>[] SynthsByResult,
+            HashSet<Synthesis>[] ResultMonsterIdToSynths,
 
             // Array of size 526.
             // Given the Monster's ID, find all syntheses that consume Monster.
             // i.e. Behemoth Slime => ((Behemoth Slime, Behemoth Slime), King Slime)
-            HashSet<Synthesis>[] SynthsByParent,
+            HashSet<Synthesis>[] IngredientMonsterIdToSynths,
+
+            // Array of size 526.
+            // Given the Monster's ID, find the set of all monsters that result from fusions that use this ingredient.
+            // This is also known as "reverse search".
+            // i.e., Behemoth Slime => [King Slime]
+            HashSet<Monster>[] IngredientMonsterIdToResultMonsters,
 
             // Array of size 526
             // Given the Monster's ID, returns all of its possible parents or grandparents.
-            HashSet<Monster>[] DependenciesByResult,
+            HashSet<Monster>[] ResultMonsterIdToAllIngredients,
 
             // Array of size 526.
             // Given the Monster's ID, returns every Monster that is part of its entire, concrete synthesis graph (aka, all of its possible ancestors).
-            HashSet<Monster>[] RelevantMonsters,
+            HashSet<Monster>[] ResultMonsterIdToAllAncestors,
 
             // Array of size 35.
             // Given the LocationProgress ID, returns all Monsters that can be scouted at that point in the game.
-            HashSet<Monster>[] ScoutableMonsters,
+            HashSet<Monster>[] LocationProgressIdtoScoutableMonsters,
 
-             // Array of size 35.
-             // Given the LocationProgress ID, returns all Monsters that can only be acquired from eggs at that point in the game.
-             HashSet<Monster>[] EggOnlyMonsters,
+            // Array of size 35.
+            // Given the LocationProgress ID, returns all Monsters that can only be acquired from eggs at that point in the game.
+            HashSet<Monster>[] LocationProgressIdToEggOnlyMonsters,
 
-             // Set of all Monsters that are not obtained through scouting, synthesizing, or eggs.
-             HashSet<Monster> SpeciallyObtainedMonsters);
+            // Set of all Monsters that are not obtained through scouting, synthesizing, or eggs.
+            HashSet<Monster> SpeciallyObtainedMonsters);
 
         /// <summary>
         /// Takes the raw MonsterJson records and turns them into the final Monster records.
@@ -27102,6 +27108,7 @@ namespace Yggdrasil.Main
         {
             Match match = FamilyRankRegex().Match(synthesis);
             if (match.Success &&
+                match.Groups.Count == 3 &&
                 Enum.TryParse(match.Groups[1].Value, out FamilyType family) &&
                 Enum.TryParse(match.Groups[2].Value, out RankType rank))
             {
@@ -27303,25 +27310,25 @@ namespace Yggdrasil.Main
         /// <summary>
         /// Creates the set of all monsters that are in a Monster's fusion graph.
         /// </summary>
-        /// <param name="monsters"></param>
+        /// <param name="resultMonsterIdToAllIngredients"></param>
         /// <param name="monster"></param>
         /// <returns></returns>
-        public static HashSet<Monster> GetAllRelevantMonsters(IReadOnlyList<HashSet<Monster>> monsters, Monster monster)
+        public static HashSet<Monster> GetAllAncestorMonsters(IReadOnlyList<HashSet<Monster>> resultMonsterIdToAllIngredients, Monster monster)
         {
-            HashSet<Monster> relevantMonsters = [monster];
+            HashSet<Monster> ancestorMonsters = [monster];
             Queue<Monster> queue = [];
             queue.Enqueue(monster);
             while (queue.TryDequeue(out Monster? currentMonster))
             {
-                foreach (Monster ancestor in monsters[currentMonster.ID])
+                foreach (Monster ingredient in resultMonsterIdToAllIngredients[currentMonster.ID])
                 {
-                    if (relevantMonsters.Add(ancestor))
+                    if (ancestorMonsters.Add(ingredient))
                     {
-                        queue.Enqueue(ancestor);
+                        queue.Enqueue(ingredient);
                     }
                 }
             }
-            return relevantMonsters;
+            return ancestorMonsters;
         }
 
         /// <summary>
@@ -27480,31 +27487,43 @@ namespace Yggdrasil.Main
             IEnumerable<EggTypeJson> eggTypesJson,
             IEnumerable<EggGradeUnlockJson> eggGradeUnlocksJson)
         {
-            Monster[] monstersById = monstersJson.CreateMonsters();
-            Dictionary<string, Monster> monstersByName = monstersById.ToDictionary(monster => monster.Name);
-            HashSet<Monster>[] scoutableMonsters = GetMonstersPerLocation(monstersByName, locationProgressionsJson, monsterLocationsJson).UnionSets();
+            Monster[] monsterIdToMonster = monstersJson.CreateMonsters();
+            Dictionary<string, Monster> monsterNameToMonster = monsterIdToMonster.ToDictionary(monster => monster.Name);
+            HashSet<Monster>[] locationProgressIdToScoutableMonsters = GetMonstersPerLocation(monsterNameToMonster, locationProgressionsJson, monsterLocationsJson).UnionSets();
 
-            Synthesis[] synthsBeforePruningSpecials = synthesesJson.CreateAllSyntheses(monstersByName).Distinct().Where(PruneRedundant).ToArray();
+            Synthesis[] synthsBeforePruningSpecials = synthesesJson.CreateAllSyntheses(monsterNameToMonster).Distinct().Where(PruneRedundant).ToArray();
             HashSet<Monster> synthesisableMonsters = synthsBeforePruningSpecials.Select(synth => synth.Result).ToHashSet();
-            HashSet<Monster> specialMonsters = GetSpecialMonsters(monstersById, scoutableMonsters.Last(), synthesisableMonsters);
-            HashSet<Monster>[] eggOnlyMonsters = GetEggOnlyPerLocation(specialMonsters, locationProgressionsJson, monstersJson, eggTypesJson, eggGradeUnlocksJson).UnionSets();
-            HashSet<Monster> speciallyObtainedMonsters = GetSpeciallyObtainedMonsters(specialMonsters, eggOnlyMonsters);
+            HashSet<Monster> specialMonsters = GetSpecialMonsters(monsterIdToMonster, locationProgressIdToScoutableMonsters.Last(), synthesisableMonsters);
+            HashSet<Monster>[] locationProgressIdToEggOnlyMonsters = GetEggOnlyPerLocation(specialMonsters, locationProgressionsJson, monstersJson, eggTypesJson, eggGradeUnlocksJson).UnionSets();
+            HashSet<Monster> speciallyObtainedMonsters = GetSpeciallyObtainedMonsters(specialMonsters, locationProgressIdToEggOnlyMonsters);
 
-            Synthesis[] synthsById = synthsBeforePruningSpecials.RemoveRedundantSpecialSynths(eggOnlyMonsters.Last(), speciallyObtainedMonsters).Select((synth, id) => synth with { ID = id }).ToArray();
-            HashSet<Synthesis>[] synthsByResult = synthsById.GetSynthsByResult(monstersById.Length);
-            HashSet<Synthesis>[] synthsByParent = synthsById.GetSynthsByParent(monstersById.Length);
+            Synthesis[] synthIdToSynth = synthsBeforePruningSpecials.RemoveRedundantSpecialSynths(locationProgressIdToEggOnlyMonsters.Last(), speciallyObtainedMonsters).Select((synth, id) => synth with { ID = id }).ToArray();
+            HashSet<Synthesis>[] resultMonsterIdToSynths = synthIdToSynth.GetSynthsByResult(monsterIdToMonster.Length);
+            HashSet<Synthesis>[] ingredientMonsterIdToSynths = synthIdToSynth.GetSynthsByParent(monsterIdToMonster.Length);
+            HashSet<Monster>[] ingredientMonsterIdToResultMonsters = ingredientMonsterIdToSynths.Select(synthSet => synthSet.Select(synth => synth.Result).ToHashSet()).ToArray();
 
-            HashSet<Monster>[] dependenciesByResult = synthsByResult.Select(FlattenSyntheses).ToArray();
-            HashSet<Monster>[] relevantMonsters = monstersById.Select(monster => GetAllRelevantMonsters(dependenciesByResult, monster)).ToArray();
+            HashSet<Monster>[] resultMonsterIdToAllIngredients = resultMonsterIdToSynths.Select(FlattenSyntheses).ToArray();
+            HashSet<Monster>[] resultMonsterIdToAllAncestors = monsterIdToMonster.Select(monster => GetAllAncestorMonsters(resultMonsterIdToAllIngredients, monster)).ToArray();
 
-            return new GameData(monstersById, monstersByName, synthsById, synthsByResult, synthsByParent, dependenciesByResult, relevantMonsters, scoutableMonsters, eggOnlyMonsters, speciallyObtainedMonsters);
+            return new GameData(
+                monsterIdToMonster,
+                monsterNameToMonster,
+                synthIdToSynth,
+                resultMonsterIdToSynths,
+                ingredientMonsterIdToSynths,
+                ingredientMonsterIdToResultMonsters,
+                resultMonsterIdToAllIngredients,
+                resultMonsterIdToAllAncestors,
+                locationProgressIdToScoutableMonsters,
+                locationProgressIdToEggOnlyMonsters,
+                speciallyObtainedMonsters);
         }
 
         /// <summary>
         /// Helper method that creates GameData from the json sources.
         /// </summary>
         /// <returns></returns>
-        public static GameData GetGameData() => GetGameData(
+        public static Core.GameData GetGameData() => GetGameData(
                 GetMonsterLocationsJson(),
                 GetSynths(),
                 GetMonstersJson(),
@@ -27597,8 +27616,8 @@ namespace Yggdrasil.Main
         public static List<GameAction> Solve(GameData gameData, Dictionary<Monster, int> inventory, Monster targetMonster, int progressLevel)
         {
             progressLevel = Math.Clamp(progressLevel, 0, 34);
-            HashSet<Monster> scoutableMonsters = gameData.ScoutableMonsters[progressLevel];
-            HashSet<Monster> eggOnlyMonsters = gameData.EggOnlyMonsters[progressLevel];
+            HashSet<Monster> scoutableMonsters = gameData.LocationProgressIdtoScoutableMonsters[progressLevel];
+            HashSet<Monster> eggOnlyMonsters = gameData.LocationProgressIdToEggOnlyMonsters[progressLevel];
             HashSet<Monster> specialObtainMonsters = gameData.SpeciallyObtainedMonsters;
 
             // Implement this.
