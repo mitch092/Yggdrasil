@@ -143,6 +143,12 @@ namespace Yggdrasil.Main
             // i.e. Behemoth Slime => ((Behemoth Slime, Behemoth Slime), King Slime)
             HashSet<Synthesis>[] IngredientMonsterIdToSynths,
 
+            // Array of size 526.
+            // Given the Monster's ID, find the set of all monsters that result from fusions that use this ingredient.
+            // This is also known as "reverse search".
+            // i.e., Behemoth Slime => [King Slime]
+            HashSet<Monster>[] IngredientMonsterIdToResultMonsters,
+
             // Array of size 526
             // Given the Monster's ID, returns all of its possible parents or grandparents.
             HashSet<Monster>[] ResultMonsterIdToAllIngredients,
@@ -622,20 +628,22 @@ namespace Yggdrasil.Main
             Synthesis[] synthIdToSynth = synthsBeforePruningSpecials.RemoveRedundantSpecialSynths(locationProgressIdToEggOnlyMonsters.Last(), speciallyObtainedMonsters).Select((synth, id) => synth with { ID = id }).ToArray();
             HashSet<Synthesis>[] resultMonsterIdToSynths = synthIdToSynth.GetSynthsByResult(monsterIdToMonster.Length);
             HashSet<Synthesis>[] ingredientMonsterIdToSynths = synthIdToSynth.GetSynthsByParent(monsterIdToMonster.Length);
+            HashSet<Monster>[] ingredientMonsterIdToResultMonsters = ingredientMonsterIdToSynths.Select(synthSet => synthSet.Select(synth => synth.Result).ToHashSet()).ToArray();
 
             HashSet<Monster>[] resultMonsterIdToAllIngredients = resultMonsterIdToSynths.Select(FlattenSyntheses).ToArray();
             HashSet<Monster>[] resultMonsterIdToAllAncestors = monsterIdToMonster.Select(monster => GetAllAncestorMonsters(resultMonsterIdToAllIngredients, monster)).ToArray();
 
             return new GameData(
-                monsterIdToMonster, 
-                monsterNameToMonster, 
-                synthIdToSynth, 
-                resultMonsterIdToSynths, 
-                ingredientMonsterIdToSynths, 
-                resultMonsterIdToAllIngredients, 
-                resultMonsterIdToAllAncestors, 
-                locationProgressIdToScoutableMonsters, 
-                locationProgressIdToEggOnlyMonsters, 
+                monsterIdToMonster,
+                monsterNameToMonster,
+                synthIdToSynth,
+                resultMonsterIdToSynths,
+                ingredientMonsterIdToSynths,
+                ingredientMonsterIdToResultMonsters,
+                resultMonsterIdToAllIngredients,
+                resultMonsterIdToAllAncestors,
+                locationProgressIdToScoutableMonsters,
+                locationProgressIdToEggOnlyMonsters,
                 speciallyObtainedMonsters);
         }
 

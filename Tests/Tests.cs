@@ -128,6 +128,14 @@ namespace Tests
         }
 
         [TestMethod]
+        public void TestReverseSolver()
+        {
+            GameData gamedata = GameDataUtils.GetGameData();
+            HashSet<Monster> resultSet = gamedata.IngredientMonsterIdToResultMonsters[gamedata.MonsterNameToMonster["Behemoth Slime"].ID];
+            Assert.Contains(gamedata.MonsterNameToMonster["King Slime"], resultSet);
+        }
+
+        [TestMethod]
         public void TestSolverShellSlime()
         {
             GameData gameData = GameDataUtils.GetGameData();
