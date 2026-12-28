@@ -101,17 +101,17 @@ namespace Tests
         public void TestGetGameData()
         {
             GameData gamedata = GameDataUtils.GetGameData();
-            Assert.HasCount(526, gamedata.MonstersbyId);
-            Assert.HasCount(526, gamedata.MonstersByName);
-            Assert.HasCount(144821, gamedata.SynthesesById);
-            Assert.HasCount(526, gamedata.SynthsByResult);
-            Assert.HasCount(526, gamedata.SynthsByParent);
-            Assert.HasCount(526, gamedata.DependenciesByResult);
-            Assert.HasCount(526, gamedata.RelevantMonsters);
-            Assert.HasCount(35, gamedata.ScoutableMonsters);
-            Assert.HasCount(213, gamedata.ScoutableMonsters.Last());
-            Assert.HasCount(35, gamedata.EggOnlyMonsters);
-            Assert.HasCount(19, gamedata.EggOnlyMonsters.Last());
+            Assert.HasCount(526, gamedata.MonsterIdToMonster);
+            Assert.HasCount(526, gamedata.MonsterNameToMonster);
+            Assert.HasCount(144821, gamedata.SynthIdToSynth);
+            Assert.HasCount(526, gamedata.ResultMonsterIdToSynths);
+            Assert.HasCount(526, gamedata.IngredientMonsterIdToSynths);
+            Assert.HasCount(526, gamedata.ResultMonsterIdToAllIngredients);
+            Assert.HasCount(526, gamedata.ResultMonsterIdToAllAncestors);
+            Assert.HasCount(35, gamedata.LocationProgressIdtoScoutableMonsters);
+            Assert.HasCount(213, gamedata.LocationProgressIdtoScoutableMonsters.Last());
+            Assert.HasCount(35, gamedata.LocationProgressIdToEggOnlyMonsters);
+            Assert.HasCount(19, gamedata.LocationProgressIdToEggOnlyMonsters.Last());
             Assert.HasCount(1, gamedata.SpeciallyObtainedMonsters);
         }
 
@@ -119,11 +119,11 @@ namespace Tests
         public void TestGetDuplicates()
         {
             GameData gamedata = GameDataUtils.GetGameData();
-            Monster kingSlime = gamedata.MonstersByName["King Slime"];
-            Synthesis synth = gamedata.SynthsByResult[kingSlime.ID].First();
+            Monster kingSlime = gamedata.MonsterNameToMonster["King Slime"];
+            Synthesis synth = gamedata.ResultMonsterIdToSynths[kingSlime.ID].First();
             Dictionary<Monster, int> kingSlimeIngredients = synth.IngredientCounts();
             Assert.HasCount(1, kingSlimeIngredients);
-            Assert.AreEqual(gamedata.MonstersByName["Behemoth Slime"], kingSlimeIngredients.First().Key);
+            Assert.AreEqual(gamedata.MonsterNameToMonster["Behemoth Slime"], kingSlimeIngredients.First().Key);
             Assert.AreEqual(2, kingSlimeIngredients.First().Value);
         }
 
@@ -176,8 +176,8 @@ namespace Tests
         {
             GameData gameData = GameDataUtils.GetGameData();
             Dictionary<string, int> nameInventory = [];
-            Inventory inventory = gameData.MonstersByName.InventoryFromNames(nameInventory).FromDict();
-            Estimator estimator = new(gameData, gameData.MonstersByName["Corvus"], 34);
+            Inventory inventory = gameData.MonsterNameToMonster.InventoryFromNames(nameInventory).FromDict();
+            Estimator estimator = new(gameData, gameData.MonsterNameToMonster["Corvus"], 34);
             int? estimatedActions = estimator.EstimateActions(inventory);
             Assert.AreEqual(45, estimatedActions);
         }

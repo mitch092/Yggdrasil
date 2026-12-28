@@ -58,8 +58,8 @@ namespace Yggdrasil.Main
 
         public static Node? Solve(GameData gameData, Node rootNode, Monster targetMonster, int progressLevel)
         {
-            HashSet<Monster> scoutableMonsters = gameData.ScoutableMonsters[progressLevel];
-            HashSet<Monster> eggOnlyMonsters = gameData.EggOnlyMonsters[progressLevel];
+            HashSet<Monster> scoutableMonsters = gameData.LocationProgressIdtoScoutableMonsters[progressLevel];
+            HashSet<Monster> eggOnlyMonsters = gameData.LocationProgressIdToEggOnlyMonsters[progressLevel];
 
             Estimator estimator = new(gameData, targetMonster, progressLevel);
 
@@ -88,7 +88,7 @@ namespace Yggdrasil.Main
                     return currentNode;
                 }
 
-                HashSet<Monster> inventoryMonsters = gameData.MonstersbyId.Where(monster => currentNode.Inventory[monster.ID] > 0).ToHashSet();
+                HashSet<Monster> inventoryMonsters = gameData.MonsterIdToMonster.Where(monster => currentNode.Inventory[monster.ID] > 0).ToHashSet();
 
                 foreach (GameAction gameAction in gameData.GetActions(scoutableMonsters, inventoryMonsters, eggOnlyMonsters, currentNode.Inventory, targetMonster))
                 {
@@ -136,7 +136,7 @@ namespace Yggdrasil.Main
                 //    continue;
                 //}
 
-                if (gameData.SynthsByResult[monster.ID].FirstOrDefault(synth => inventory.TrySynthesize(synth) != null) is Synthesis performableSynthesis)
+                if (gameData.ResultMonsterIdToSynths[monster.ID].FirstOrDefault(synth => inventory.TrySynthesize(synth) != null) is Synthesis performableSynthesis)
                 {
                     actions.Add(new SynthAction(performableSynthesis));
                 }
@@ -144,9 +144,9 @@ namespace Yggdrasil.Main
                 {
                     actions.Add(new AcquireAction(monster, AcquireType.Scout));
                 }
-                else if (gameData.SynthsByResult[monster.ID].Count != 0)
+                else if (gameData.ResultMonsterIdToSynths[monster.ID].Count != 0)
                 {
-                    foreach (Synthesis synth in gameData.SynthsByResult[monster.ID])
+                    foreach (Synthesis synth in gameData.ResultMonsterIdToSynths[monster.ID])
                     {
                         if (visited.Add(synth.ID))
                         {
@@ -173,9 +173,9 @@ namespace Yggdrasil.Main
         public static List<GameAction> Solve(GameData gameData, Dictionary<string, int> nameInventory, string targetMonsterName, int progressLevel)
         {
             List<GameAction> actions = [];
-            if (gameData.MonstersByName.TryGetValue(targetMonsterName, out Monster? targetMonster))
+            if (gameData.MonsterNameToMonster.TryGetValue(targetMonsterName, out Monster? targetMonster))
             {
-                Inventory inventory = gameData.MonstersByName.InventoryFromNames(nameInventory).FromDict();
+                Inventory inventory = gameData.MonsterNameToMonster.InventoryFromNames(nameInventory).FromDict();
                 Node rootNode = new(inventory, null);
                 Node? targetNode = Solve(gameData, rootNode, targetMonster, progressLevel);
                 while (targetNode?.History is (GameAction gameAction, Node previous))
