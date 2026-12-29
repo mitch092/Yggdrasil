@@ -3,5 +3,6 @@
     <File Path="Directory.Build.props" />
   </Folder>
   <Project Path="Tests/Tests.csproj" Id="7d8c4678-35ee-423c-9ba8-1eea382db239" />
+  <Project Path="WebApp/WebApp.csproj" Id="93fe1031-a230-4210-a301-c9e2585edd85" />
   <Project Path="Yggdrasil/Yggdrasil.csproj" Id="027a8bba-598a-4e26-a465-e1e7a6a6c344" />
 </Solution>

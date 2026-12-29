@@ -9,5 +9,6 @@
 		<AnalysisMode>Recommended</AnalysisMode>
 		<CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>
 		<Deterministic>true</Deterministic>
+		<OverrideHtmlAssetPlaceholders>true</OverrideHtmlAssetPlaceholders>
 	</PropertyGroup>
 </Project>
