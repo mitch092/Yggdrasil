@@ -304,6 +304,8 @@ namespace Yggdrasil.Main
             }
         }
 
+        public static RankType MinRank(RankType rank1, RankType rank2) => rank1 < rank2 ? rank1 : rank2;
+
         public abstract record ParentIngredientType;
         public sealed record FamilyRankConstraint(FamilyType Family, RankType Rank) : ParentIngredientType;
         public sealed record BreedConstraint(Monster Monster) : ParentIngredientType;
@@ -334,7 +336,7 @@ namespace Yggdrasil.Main
             (BreedConstraint(Monster Monster1), BreedConstraint(Monster Monster2)) => new BreedConstrained(Monster1, Monster2),
             (BreedConstraint(Monster Monster), FamilyRankConstraint(FamilyType Family, RankType Rank)) => new BreedAndFamilyConstrained(Monster, Family, Rank),
             (FamilyRankConstraint(FamilyType Family, RankType Rank), BreedConstraint(Monster Monster)) => new BreedAndFamilyConstrained(Monster, Family, Rank),
-            (FamilyRankConstraint(FamilyType Family1, RankType Rank1), FamilyRankConstraint(FamilyType Family2, RankType Rank2)) => new FamilyConstrained(Family1, Family2, Rank1),
+            (FamilyRankConstraint(FamilyType Family1, RankType Rank1), FamilyRankConstraint(FamilyType Family2, RankType Rank2)) => new FamilyConstrained(Family1, Family2, MinRank(Rank1, Rank2)),
             _ => null
         };
 
@@ -364,8 +366,7 @@ namespace Yggdrasil.Main
                 }
                 else if (parentRecipeType is BreedAndFamilyConstrained(Monster Monster, FamilyType Family, RankType Rank1))
                 {
-                    RankType minRankType = Rank1 < Monster.Rank ? Rank1 : Monster.Rank;
-                    foreach (Monster familyRankMatch in monstersByName.Values.GetMatches(Family, minRankType))
+                    foreach (Monster familyRankMatch in monstersByName.Values.GetMatches(Family, MinRank(Rank1, Monster.Rank)))
                     {
                         yield return new Synthesis(new Parents(Monster, familyRankMatch, true, false), result);
                     }
