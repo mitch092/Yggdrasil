@@ -1,0 +1,30 @@
+{
+  "name": "Claude Code with .NET 11",
+  "image": "mcr.microsoft.com/devcontainers/dotnet:11.0",
+  "features": {
+    "ghcr.io/devcontainers/features/node:2": {
+      "version": "latest",
+      "npmVersion": "latest"
+    },
+    "ghcr.io/anthropics/devcontainer-features/claude-code:1": {}
+  },
+  "mounts": [
+    "source=claude-code-config-${devcontainerId},target=/home/vscode/.claude,type=volume"
+  ],
+  "containerEnv": {
+    "CLAUDE_CONFIG_DIR": "/home/vscode/.claude"
+  },
+  "postCreateCommand": {
+    "restore": "dotnet restore",
+    "verify": "dotnet --version && node -v && npm -v && claude --version"
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-dotnettools.csdevkit",
+        "ms-dotnettools.csharp",
+        "ms-azuretools.vscode-containers"
+      ]
+    }
+  }
+}
