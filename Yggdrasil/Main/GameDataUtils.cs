@@ -334,9 +334,9 @@ namespace Yggdrasil.Main
         public static ParentRecipeType? GetParentRecipeType(ParentIngredientType? ingredient1, ParentIngredientType? ingredient2) => (ingredient1, ingredient2) switch
         {
             (BreedConstraint(Monster Monster1), BreedConstraint(Monster Monster2)) => new BreedConstrained(Monster1, Monster2),
-            (BreedConstraint(Monster Monster), FamilyRankConstraint(FamilyType Family, RankType Rank)) => new BreedAndFamilyConstrained(Monster, Family, Rank),
-            (FamilyRankConstraint(FamilyType Family, RankType Rank), BreedConstraint(Monster Monster)) => new BreedAndFamilyConstrained(Monster, Family, Rank),
             (FamilyRankConstraint(FamilyType Family1, RankType Rank1), FamilyRankConstraint(FamilyType Family2, RankType Rank2)) => new FamilyConstrained(Family1, Family2, MinRank(Rank1, Rank2)),
+            (BreedConstraint(Monster Monster), FamilyRankConstraint(FamilyType Family, RankType Rank)) => new BreedAndFamilyConstrained(Monster, Family, MinRank(Monster.Rank, Rank)),
+            (FamilyRankConstraint FamilyConstraint, BreedConstraint BreedConstraint) => GetParentRecipeType(BreedConstraint, FamilyConstraint),
             _ => null
         };
 
@@ -366,7 +366,7 @@ namespace Yggdrasil.Main
                 }
                 else if (parentRecipeType is BreedAndFamilyConstrained(Monster Monster, FamilyType Family, RankType Rank1))
                 {
-                    foreach (Monster familyRankMatch in monstersByName.Values.GetMatches(Family, MinRank(Rank1, Monster.Rank)))
+                    foreach (Monster familyRankMatch in monstersByName.Values.GetMatches(Family, Rank1))
                     {
                         yield return new Synthesis(new Parents(Monster, familyRankMatch, true, false), result);
                     }
