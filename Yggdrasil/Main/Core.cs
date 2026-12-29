@@ -27176,6 +27176,43 @@ namespace Yggdrasil.Main
             }
         }
 
+        public static RankType MinRank(RankType rank1, RankType rank2) => rank1 < rank2 ? rank1 : rank2;
+
+        public abstract record ParentIngredientType;
+        public sealed record FamilyRankConstraint(FamilyType Family, RankType Rank) : ParentIngredientType;
+        public sealed record BreedConstraint(Monster Monster) : ParentIngredientType;
+
+        public static ParentIngredientType? GetParentConstraintType(string parentName, IReadOnlyDictionary<string, Monster> monstersByName)
+        {
+            if (monstersByName.GetValueOrDefault(parentName) is Monster monster)
+            {
+                return new BreedConstraint(monster);
+            }
+            else if (GetFamilyRank(parentName) is (FamilyType family, RankType rank))
+            {
+                return new FamilyRankConstraint(family, rank);
+            }
+            else
+            {
+                return default;
+            }
+        }
+
+        public abstract record ParentRecipeType;
+        public sealed record BreedConstrained(Monster Monster1, Monster Monster2) : ParentRecipeType;
+        public sealed record BreedAndFamilyConstrained(Monster Monster, FamilyType Family, RankType Rank) : ParentRecipeType;
+        public sealed record FamilyConstrained(FamilyType Family1, FamilyType Family2, RankType Rank) : ParentRecipeType;
+
+        public static ParentRecipeType? GetParentRecipeType(ParentIngredientType? ingredient1, ParentIngredientType? ingredient2) => (ingredient1, ingredient2) switch
+        {
+            (BreedConstraint(Monster Monster1), BreedConstraint(Monster Monster2)) => new BreedConstrained(Monster1, Monster2),
+            (BreedConstraint(Monster Monster), FamilyRankConstraint(FamilyType Family, RankType Rank)) => new BreedAndFamilyConstrained(Monster, Family, Rank),
+            (FamilyRankConstraint(FamilyType Family, RankType Rank), BreedConstraint(Monster Monster)) => new BreedAndFamilyConstrained(Monster, Family, Rank),
+            (FamilyRankConstraint(FamilyType Family1, RankType Rank1), FamilyRankConstraint(FamilyType Family2, RankType Rank2)) => new FamilyConstrained(Family1, Family2, MinRank(Rank1, Rank2)),
+            _ => null
+        };
+
+
         /// <summary>
         /// Given the recipes from the json, canonicalizes them to pairs of concrete monsters.
         /// Recipes in the json have this form:
@@ -27191,39 +27228,26 @@ namespace Yggdrasil.Main
         {
             if (monstersByName.GetValueOrDefault(parentFusionJson.Result) is Monster result)
             {
-                if (monstersByName.GetValueOrDefault(parentFusionJson.Parent1) is Monster parent1)
+                ParentIngredientType? parentIngredientType1 = GetParentConstraintType(parentFusionJson.Parent1, monstersByName);
+                ParentIngredientType? parentIngredientType2 = GetParentConstraintType(parentFusionJson.Parent2, monstersByName);
+                ParentRecipeType? parentRecipeType = GetParentRecipeType(parentIngredientType1, parentIngredientType2);
+
+                if (parentRecipeType is BreedConstrained(Monster Monster1, Monster Monster2))
                 {
-                    if (monstersByName.GetValueOrDefault(parentFusionJson.Parent2) is Monster parent2)
+                    yield return new Synthesis(new Parents(Monster1, Monster2, true, true), result);
+                }
+                else if (parentRecipeType is BreedAndFamilyConstrained(Monster Monster, FamilyType Family, RankType Rank1))
+                {
+                    foreach (Monster familyRankMatch in monstersByName.Values.GetMatches(Family, MinRank(Rank1, Monster.Rank)))
                     {
-                        // Both parent ingredients were hardcoded in the recipe.
-                        yield return new Synthesis(new Parents(parent1, parent2, true, true), result);
-                    }
-                    else if (GetFamilyRank(parentFusionJson.Parent2) is (FamilyType family, RankType rank))
-                    {
-                        foreach (Monster familyRankMatch in monstersByName.Values.GetMatches(family, parent1.Rank))
-                        {
-                            // Only one parent ingredient was hardcoded in the recipe, the other was a constraint.
-                            yield return new Synthesis(new Parents(parent1, familyRankMatch, true, false), result);
-                        }
+                        yield return new Synthesis(new Parents(Monster, familyRankMatch, true, false), result);
                     }
                 }
-                else if (GetFamilyRank(parentFusionJson.Parent1) is (FamilyType family, RankType rank))
+                else if (parentRecipeType is FamilyConstrained(FamilyType Family1, FamilyType Family2, RankType Rank2))
                 {
-                    if (monstersByName.GetValueOrDefault(parentFusionJson.Parent2) is Monster parent2)
+                    foreach (Parents parents in monstersByName.Values.GetMatches(Family1, Family2, Rank2))
                     {
-                        foreach (Monster familyRankMatch in monstersByName.Values.GetMatches(family, parent2.Rank))
-                        {
-                            // Only one parent ingredient was hardcoded in the recipe, the other was a constraint.
-                            yield return new Synthesis(new Parents(parent2, familyRankMatch, true, false), result);
-                        }
-                    }
-                    else if (GetFamilyRank(parentFusionJson.Parent2) is (FamilyType family2, RankType _))
-                    {
-                        foreach (Parents parents in monstersByName.Values.GetMatches(family, family2, rank))
-                        {
-                            // Neither parent was hardcoded in the recipe. They were both derived from constraints involving family and rank.
-                            yield return new Synthesis(parents, result);
-                        }
+                        yield return new Synthesis(parents, result);
                     }
                 }
             }
@@ -27260,6 +27284,33 @@ namespace Yggdrasil.Main
         /// <param name="synth"></param>
         /// <returns></returns>
         public static bool PruneRedundant(Synthesis synth) => synth.GetIngredients().All(monster => monster != synth.Result);
+
+        /// <summary>
+        /// Some Syntheses are duplicated, with the duplicates differing only in their special ingredient flags.
+        /// This method removes duplicate syntheses, by keeping special syntheses if they duplicate non-special ones.
+        /// </summary>
+        /// <param name="synths"></param>
+        /// <returns></returns>
+        public static HashSet<Synthesis> PruneDuplicateSpecialSyntheses(this IEnumerable<Synthesis> synths)
+        {
+            HashSet<Synthesis> synthSets = synths.ToHashSet();
+            foreach (Synthesis synth in synths)
+            {
+                if (synth.Ingredients is Parents parents)
+                {
+                    if (parents.Parent1IsSpecial && parents.Parent2IsSpecial)
+                    {
+                        synthSets.Remove(synth with { Ingredients = new Parents(parents.Parent1, parents.Parent2, true, false) });
+                        synthSets.Remove(synth with { Ingredients = new Parents(parents.Parent1, parents.Parent2, false, true) });
+                    }
+                    if (parents.Parent1IsSpecial || parents.Parent2IsSpecial)
+                    {
+                        synthSets.Remove(synth with { Ingredients = new Parents(parents.Parent1, parents.Parent2, false, false) });
+                    }
+                }
+            }
+            return synthSets;
+        }
 
         /// <summary>
         /// Creates a fixed size array of empty sets.
@@ -27549,7 +27600,7 @@ namespace Yggdrasil.Main
             Dictionary<string, Monster> monsterNameToMonster = monsterIdToMonster.ToDictionary(monster => monster.Name);
             HashSet<Monster>[] locationProgressIdToScoutableMonsters = GetMonstersPerLocation(monsterNameToMonster, locationProgressionsJson, monsterLocationsJson).UnionSets();
 
-            Synthesis[] synthsBeforePruningSpecials = synthesesJson.CreateAllSyntheses(monsterNameToMonster).Distinct().Where(PruneRedundant).ToArray();
+            Synthesis[] synthsBeforePruningSpecials = synthesesJson.CreateAllSyntheses(monsterNameToMonster).Distinct().Where(PruneRedundant).PruneDuplicateSpecialSyntheses().ToArray();
             HashSet<Monster> synthesisableMonsters = synthsBeforePruningSpecials.Select(synth => synth.Result).ToHashSet();
             HashSet<Monster> specialMonsters = GetSpecialMonsters(monsterIdToMonster, locationProgressIdToScoutableMonsters.Last(), synthesisableMonsters);
             HashSet<Monster>[] locationProgressIdToEggOnlyMonsters = GetEggOnlyPerLocation(specialMonsters, locationProgressionsJson, monstersJson, eggTypesJson, eggGradeUnlocksJson).UnionSets();
