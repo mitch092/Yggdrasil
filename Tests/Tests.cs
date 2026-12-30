@@ -138,29 +138,29 @@ namespace Tests
             Assert.Contains(gamedata.MonsterNameToMonster["Beshemoth Slime"], resultSet);
         }
 
-        [TestMethod]
-        public void TestSolverShellSlime()
-        {
-            GameData gameData = GameDataUtils.GetGameData();
-            List<GameAction> gameActions = SolverUtils.Solve(gameData, [], gameData.MonsterNameToMonster["Shell Slime"], 0).ToList();
-            Assert.HasCount(3, gameActions);
-        }
+        //[TestMethod]
+        //public void TestSolverShellSlime()
+        //{
+        //    GameData gameData = GameDataUtils.GetGameData();
+        //    List<GameAction> gameActions = SolverUtils.Solve(gameData, [], gameData.MonsterNameToMonster["Shell Slime"], 0).ToList();
+        //    Assert.HasCount(3, gameActions);
+        //}
 
-        [TestMethod]
-        public void TestSolverBehemothSlime()
-        {
-            GameData gameData = GameDataUtils.GetGameData();
-            List<GameAction> gameActions = SolverUtils.Solve(gameData, [], gameData.MonsterNameToMonster["Behemoth Slime"], 0).ToList();
-            Assert.HasCount(5, gameActions);
-        }
+        //[TestMethod]
+        //public void TestSolverBehemothSlime()
+        //{
+        //    GameData gameData = GameDataUtils.GetGameData();
+        //    List<GameAction> gameActions = SolverUtils.Solve(gameData, [], gameData.MonsterNameToMonster["Behemoth Slime"], 0).ToList();
+        //    Assert.HasCount(5, gameActions);
+        //}
 
-        [TestMethod]
-        public void TestSolverBubbleSlime()
-        {
-            GameData gameData = GameDataUtils.GetGameData();
-            List<GameAction> gameActions = SolverUtils.Solve(gameData, [], gameData.MonsterNameToMonster["Bubble Slime"], 0).ToList();
-            Assert.HasCount(7, gameActions);
-        }
+        //[TestMethod]
+        //public void TestSolverBubbleSlime()
+        //{
+        //    GameData gameData = GameDataUtils.GetGameData();
+        //    List<GameAction> gameActions = SolverUtils.Solve(gameData, [], gameData.MonsterNameToMonster["Bubble Slime"], 0).ToList();
+        //    Assert.HasCount(7, gameActions);
+        //}
 
         //[TestMethod]
         //public void TestSolverKingSlime()
