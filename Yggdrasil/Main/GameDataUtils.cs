@@ -140,6 +140,7 @@ namespace Yggdrasil.Main
         /// <param name="LocationProgressIdtoScoutableMonsters"></param>
         /// <param name="LocationProgressIdToEggOnlyMonsters"></param>
         /// <param name="SpeciallyObtainedMonsters"></param>
+        /// <param name="SolverIndex"></param>
         public sealed record GameData(
             // Array of size 526.
             // Given the Monster's ID, find its record.
@@ -186,7 +187,11 @@ namespace Yggdrasil.Main
             HashSet<Monster>[] LocationProgressIdToEggOnlyMonsters,
 
             // Set of all Monsters that are not obtained through scouting, synthesizing, or eggs.
-            HashSet<Monster> SpeciallyObtainedMonsters);
+            HashSet<Monster> SpeciallyObtainedMonsters,
+
+            // Array based copy of the synthesis graph, plus per progress level acquisition and from-scratch cost tables.
+            // This is what the Solver actually reads.
+            SolverIndex SolverIndex);
 
         /// <summary>
         /// Takes the raw MonsterJson records and turns them into the final Monster records.
@@ -742,6 +747,8 @@ namespace Yggdrasil.Main
             HashSet<Monster>[] resultMonsterIdToAllIngredients = resultMonsterIdToSynths.Select(FlattenSyntheses).ToArray();
             HashSet<Monster>[] resultMonsterIdToAllAncestors = monsterIdToMonster.Select(monster => GetAllAncestorMonsters(resultMonsterIdToAllIngredients, monster)).ToArray();
 
+            SolverIndex solverIndex = SolverIndexUtils.CreateSolverIndex(monsterIdToMonster, synthIdToSynth, locationProgressIdToScoutableMonsters, locationProgressIdToEggOnlyMonsters, speciallyObtainedMonsters);
+
             return new GameData(
                 monsterIdToMonster,
                 monsterNameToMonster,
@@ -753,7 +760,8 @@ namespace Yggdrasil.Main
                 resultMonsterIdToAllAncestors,
                 locationProgressIdToScoutableMonsters,
                 locationProgressIdToEggOnlyMonsters,
-                speciallyObtainedMonsters);
+                speciallyObtainedMonsters,
+                solverIndex);
         }
 
         /// <summary>

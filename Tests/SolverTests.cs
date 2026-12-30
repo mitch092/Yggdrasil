@@ -1,0 +1,567 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Linq;
+using Yggdrasil.Json;
+using Yggdrasil.Main;
+using static Yggdrasil.Json.EggGradeUnlockJsonUtils;
+using static Yggdrasil.Json.EggTypeJsonUtils;
+using static Yggdrasil.Json.LocationProgressionJsonUtils;
+using static Yggdrasil.Json.MonsterJsonUtils;
+using static Yggdrasil.Json.MonsterLocationsJsonUtils;
+using static Yggdrasil.Json.SynthesesJsonUtils;
+using static Yggdrasil.Main.GameDataUtils;
+using static Yggdrasil.Main.SolverUtils;
+
+namespace Tests
+{
+    [TestClass]
+    public sealed class SolverTests
+    {
+        private static readonly Lazy<GameData> s_gameData = new(GameDataUtils.GetGameData);
+
+        private static GameData RealGameData => s_gameData.Value;
+
+        private static List<GameAction> SolveByName(GameData gameData, Dictionary<string, int> inventory, string target, int progressLevel) =>
+            Solve(gameData, gameData.MonsterNameToMonster.InventoryFromNames(inventory), gameData.MonsterNameToMonster[target], progressLevel);
+
+        private static bool CanAcquire(GameData gameData, Monster monster, AcquireType acquireType, int progressLevel) => acquireType switch
+        {
+            AcquireType.Scout => gameData.LocationProgressIdtoScoutableMonsters[progressLevel].Contains(monster),
+            AcquireType.Egg => gameData.LocationProgressIdToEggOnlyMonsters[progressLevel].Contains(monster),
+            AcquireType.Special => gameData.SpeciallyObtainedMonsters.Contains(monster),
+            _ => false,
+        };
+
+        /// <summary>
+        /// Plays the actions one by one, and fails if any of them is not possible, or if the target is not in the inventory at the end.
+        /// </summary>
+        private static void AssertPlanWorks(GameData gameData, Dictionary<Monster, int> inventory, Monster target, int progressLevel, List<GameAction> actions)
+        {
+            Dictionary<Monster, int> current = new(inventory);
+            foreach (GameAction action in actions)
+            {
+                if (action is AcquireAction acquire)
+                {
+                    Assert.IsTrue(CanAcquire(gameData, acquire.Monster, acquire.AcquireType, progressLevel), $"{acquire.Monster.Name} cannot be acquired by {acquire.AcquireType} at level {progressLevel}.");
+                    current[acquire.Monster] = current.GetValueOrDefault(acquire.Monster) + 1;
+                }
+                else if (action is SynthAction synth)
+                {
+                    foreach ((Monster ingredient, int count) in synth.Synthesis.IngredientCounts())
+                    {
+                        Assert.IsGreaterThanOrEqualTo(count, current.GetValueOrDefault(ingredient), $"Not enough {ingredient.Name} to synthesize {synth.Synthesis.Result.Name}.");
+                        current[ingredient] -= count;
+                    }
+                    current[synth.Synthesis.Result] = current.GetValueOrDefault(synth.Synthesis.Result) + 1;
+                }
+            }
+            Assert.IsGreaterThan(0, current.GetValueOrDefault(target), $"{target.Name} is not in the inventory after the plan.");
+        }
+
+        [TestMethod]
+        [DataRow("Shell Slime", 3)]
+        [DataRow("Behemoth Slime", 5)]
+        [DataRow("Bubble Slime", 7)]
+        [DataRow("King Slime", 11)]
+        public void TestSolveFromScratch(string target, int expectedActions)
+        {
+            GameData gameData = RealGameData;
+            List<GameAction> actions = SolveByName(gameData, [], target, 0);
+            Assert.HasCount(expectedActions, actions);
+            AssertPlanWorks(gameData, [], gameData.MonsterNameToMonster[target], 0, actions);
+        }
+
+        [TestMethod]
+        public void TestSolveUsesInventory()
+        {
+            GameData gameData = RealGameData;
+            // King Slime = Behemoth Slime + Behemoth Slime. A Behemoth Slime takes 5 actions to make from scratch.
+            Assert.HasCount(1, SolveByName(gameData, new() { ["Behemoth Slime"] = 2 }, "King Slime", 0));
+            // With only one Behemoth Slime, the other one still has to be made: 5 actions, plus the final synthesis.
+            Dictionary<string, int> inventory = new() { ["Behemoth Slime"] = 1 };
+            List<GameAction> actions = SolveByName(gameData, inventory, "King Slime", 0);
+            Assert.HasCount(6, actions);
+            AssertPlanWorks(gameData, gameData.MonsterNameToMonster.InventoryFromNames(inventory), gameData.MonsterNameToMonster["King Slime"], 0, actions);
+        }
+
+        [TestMethod]
+        public void TestSolveReturnsEmptyWhenOwnedOrImpossible()
+        {
+            GameData gameData = RealGameData;
+            Assert.IsEmpty(SolveByName(gameData, new() { ["King Slime"] = 1 }, "King Slime", 0));
+            Assert.AreEqual(SolverIndexUtils.Unobtainable, gameData.SolverIndex.ScratchCosts[0][gameData.MonsterNameToMonster["Corvus"].ID]);
+            Assert.IsEmpty(SolveByName(gameData, [], "Corvus", 0));
+        }
+
+        [TestMethod]
+        public void TestSolveSynthesizesAsEarlyAsPossible()
+        {
+            GameData gameData = RealGameData;
+            // From scratch, a synthesis can never come before its 2 ingredients, but it should come right after them.
+            List<GameAction> actions = SolveByName(gameData, [], "King Slime", 0);
+            Assert.IsInstanceOfType<AcquireAction>(actions[0]);
+            Assert.IsInstanceOfType<AcquireAction>(actions[1]);
+            Assert.IsInstanceOfType<SynthAction>(actions[2]);
+            Assert.IsInstanceOfType<SynthAction>(actions[^1]);
+            // Never more than 2 acquisitions in a row, as every synthesis in this plan has 2 ingredients.
+            int run = 0;
+            foreach (GameAction action in actions)
+            {
+                run = action is AcquireAction ? run + 1 : 0;
+                Assert.IsLessThanOrEqualTo(2, run);
+            }
+
+            // When the inventory already holds the ingredients of a synthesis in the plan, that synthesis goes first.
+            // King Slime = Behemoth Slime + Behemoth Slime, and King Bubble Slime needs a King Slime plus a Monster that has to be scouted.
+            actions = SolveByName(gameData, new() { ["Behemoth Slime"] = 2 }, "King Bubble Slime", 0);
+            Assert.HasCount(3, actions);
+            Assert.IsInstanceOfType<SynthAction>(actions[0]);
+            Assert.IsInstanceOfType<AcquireAction>(actions[1]);
+            Assert.IsInstanceOfType<SynthAction>(actions[2]);
+        }
+
+        [TestMethod]
+        public void TestSolveIsPure()
+        {
+            GameData gameData = RealGameData;
+            Dictionary<Monster, int> inventory = gameData.MonsterNameToMonster.InventoryFromNames(new() { ["Behemoth Slime"] = 1, ["Slime"] = 3, ["Dracky"] = 2 });
+            Dictionary<Monster, int> copy = new(inventory);
+            Monster target = gameData.MonsterNameToMonster["King Slime"];
+            List<GameAction> first = Solve(gameData, inventory, target, 5);
+            List<GameAction> second = Solve(gameData, new Dictionary<Monster, int>(inventory.Reverse()), target, 5);
+            CollectionAssert.AreEqual(first, second);
+            CollectionAssert.AreEquivalent(copy, inventory);
+        }
+
+        /// <summary>
+        /// With an empty inventory, every obtainable Monster must take exactly its precomputed from-scratch cost, and the plan must work.
+        /// </summary>
+        [TestMethod]
+        public void TestSolveEveryMonsterFromScratch()
+        {
+            GameData gameData = RealGameData;
+            foreach (int progressLevel in new[] { 0, 9, 20, 34 })
+            {
+                int[] scratchCosts = gameData.SolverIndex.ScratchCosts[progressLevel];
+                foreach (Monster target in gameData.MonsterIdToMonster)
+                {
+                    List<GameAction> actions = Solve(gameData, [], target, progressLevel);
+                    if (scratchCosts[target.ID] == SolverIndexUtils.Unobtainable)
+                    {
+                        Assert.IsEmpty(actions);
+                    }
+                    else
+                    {
+                        Assert.HasCount(scratchCosts[target.ID], actions);
+                        AssertPlanWorks(gameData, [], target, progressLevel, actions);
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Random inventories on the real game: every plan must work, owning Monsters must never make a plan longer, and all but a few plans must be proven to be the shortest within the default search limit.
+        /// </summary>
+        [TestMethod]
+        public void TestSolveRandomInventories()
+        {
+            GameData gameData = RealGameData;
+            Random random = new(12345);
+            Monster[] monsters = gameData.MonsterIdToMonster;
+            int solved = 0;
+            int unproven = 0;
+            for (int round = 0; round < 300; round++)
+            {
+                int progressLevel = random.Next(35);
+                Dictionary<Monster, int> inventory = [];
+                int size = random.Next(1, 25);
+                for (int i = 0; i < size; i++)
+                {
+                    inventory[monsters[random.Next(monsters.Length)]] = random.Next(1, 4);
+                }
+                for (int i = 0; i < 8; i++)
+                {
+                    Monster target = monsters[random.Next(monsters.Length)];
+                    if (inventory.ContainsKey(target))
+                    {
+                        continue;
+                    }
+                    Solution solution = SolveWithLimit(gameData, inventory, target, progressLevel, DefaultSearchLimit);
+                    List<GameAction> actions = solution.Actions;
+                    int scratchCost = gameData.SolverIndex.ScratchCosts[progressLevel][target.ID];
+                    solved++;
+                    unproven += solution.IsShortest ? 0 : 1;
+                    if (actions.Count > 0)
+                    {
+                        AssertPlanWorks(gameData, inventory, target, progressLevel, actions);
+                        Assert.IsLessThanOrEqualTo(scratchCost, actions.Count);
+                    }
+                    else
+                    {
+                        Assert.AreEqual(SolverIndexUtils.Unobtainable, scratchCost);
+                    }
+                }
+            }
+            // The plans that are not proven are the very long ones, for the most expensive Monsters in the game, with a dozen or more different owned Monsters in short supply.
+            Assert.IsGreaterThan(2000, solved);
+            Assert.IsLessThanOrEqualTo(5, unproven);
+        }
+
+        /// <summary>
+        /// The search limit only decides how hard the search tries: with any limit the plan works, a plan that is reported as the shortest is as short as the one found without a limit,
+        /// and no plan is shorter than that one.
+        /// </summary>
+        [TestMethod]
+        public void TestSolveWithLimit()
+        {
+            GameData gameData = RealGameData;
+            Random random = new(4242);
+            Monster[] monsters = gameData.MonsterIdToMonster;
+            int unproven = 0;
+            for (int round = 0; round < 60; round++)
+            {
+                int progressLevel = random.Next(35);
+                Dictionary<Monster, int> inventory = [];
+                int size = random.Next(1, 12);
+                for (int i = 0; i < size; i++)
+                {
+                    inventory[monsters[random.Next(monsters.Length)]] = random.Next(1, 3);
+                }
+                Monster target = monsters[random.Next(monsters.Length)];
+                if (inventory.ContainsKey(target))
+                {
+                    continue;
+                }
+                Solution exact = SolveWithLimit(gameData, inventory, target, progressLevel, 50 * DefaultSearchLimit);
+                Assert.IsTrue(exact.IsShortest);
+                foreach (long searchLimit in new long[] { 0, 1000, 100_000 })
+                {
+                    Solution limited = SolveWithLimit(gameData, inventory, target, progressLevel, searchLimit);
+                    if (limited.Actions.Count > 0)
+                    {
+                        AssertPlanWorks(gameData, inventory, target, progressLevel, limited.Actions);
+                        Assert.IsGreaterThanOrEqualTo(exact.Actions.Count, limited.Actions.Count);
+                    }
+                    if (limited.IsShortest)
+                    {
+                        Assert.HasCount(exact.Actions.Count, limited.Actions);
+                    }
+                    unproven += limited.IsShortest ? 0 : 1;
+                }
+            }
+            // Guards against the limit never being reached, which would make this test pointless.
+            Assert.IsGreaterThan(0, unproven);
+            Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => SolveWithLimit(gameData, [], monsters[0], 0, -1));
+        }
+
+        /// <summary>
+        /// The exactness test. Generates small random games, and compares the Solver against a breadth first search over every possible sequence of actions.
+        /// The games are small enough for that search to be feasible, but have everything the real game has:
+        /// specific and family based recipes, 4 ingredient recipes, Monsters that unlock later, and inventories too small for what the cheapest plan wants.
+        /// </summary>
+        [TestMethod]
+        public void TestSolveMatchesBruteForce()
+        {
+            const int MaxDepth = 7;
+            Random random = new(2026);
+            int compared = 0;
+            int nonTrivial = 0;
+            for (int game = 0; game < 600; game++)
+            {
+                GameData gameData = CreateRandomGame(random);
+                Monster[] monsters = gameData.MonsterIdToMonster;
+                for (int query = 0; query < 6; query++)
+                {
+                    int progressLevel = random.Next(2);
+                    Dictionary<Monster, int> inventory = [];
+                    int size = random.Next(0, 5);
+                    for (int i = 0; i < size; i++)
+                    {
+                        inventory[monsters[random.Next(monsters.Length)]] = random.Next(1, 3);
+                    }
+                    Monster target = monsters[random.Next(monsters.Length)];
+                    if (inventory.ContainsKey(target))
+                    {
+                        continue;
+                    }
+
+                    Solution solution = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue);
+                    Assert.IsTrue(solution.IsShortest);
+                    List<GameAction> actions = solution.Actions;
+                    int expected = BruteForce(gameData, inventory, target, progressLevel, MaxDepth);
+                    string description = $"game {game}, query {query}, target {target.Name}, level {progressLevel}, inventory [{string.Join(", ", inventory.Select(pair => $"{pair.Key.Name} x{pair.Value}"))}]";
+                    if (expected < 0)
+                    {
+                        Assert.IsTrue(actions.Count == 0 || actions.Count > MaxDepth, description);
+                    }
+                    else
+                    {
+                        Assert.HasCount(expected, actions, description);
+                        compared++;
+                        nonTrivial += expected > 1 && inventory.Count > 0 ? 1 : 0;
+                    }
+                    if (actions.Count > 0)
+                    {
+                        AssertPlanWorks(gameData, inventory, target, progressLevel, actions);
+                    }
+                }
+            }
+            // Guards against the generator degenerating into trivial cases.
+            Assert.IsGreaterThan(1000, compared);
+            Assert.IsGreaterThan(300, nonTrivial);
+        }
+
+        /// <summary>
+        /// A second exactness test, with larger random games, larger inventories and much longer plans than the brute force search can handle.
+        /// It is aimed at the hard case: plans that want more of the owned Monsters than the player owns, so that the Solver has to decide where to use them.
+        /// </summary>
+        [TestMethod]
+        [DataRow(777, 500, 9, 16, 30, 10, 28, 7)]
+        [DataRow(778, 10, 12, 20, 18, 20, 45, 9)]
+        [DataRow(779, 60, 10, 14, 12, 25, 50, 8)]
+        public void TestSolveMatchesExhaustivePlans(int seed, int games, int minMonsters, int maxMonsters, int scoutChance, int minSyntheses, int maxSyntheses, int maxOwnedTypes)
+        {
+            const int MaxCost = 60;
+            Random random = new(seed);
+            int compared = 0;
+            int contended = 0;
+            int longPlans = 0;
+            for (int game = 0; game < games; game++)
+            {
+                GameData gameData = CreateRandomGame(random, minMonsters, maxMonsters, scoutChance, minSyntheses, maxSyntheses);
+                Monster[] monsters = gameData.MonsterIdToMonster;
+                for (int query = 0; query < 6; query++)
+                {
+                    int progressLevel = random.Next(2);
+                    Dictionary<Monster, int> inventory = [];
+                    int size = random.Next(1, maxOwnedTypes);
+                    for (int i = 0; i < size; i++)
+                    {
+                        inventory[monsters[random.Next(monsters.Length)]] = random.Next(1, 4);
+                    }
+                    Monster target = monsters[random.Next(monsters.Length)];
+                    if (inventory.ContainsKey(target))
+                    {
+                        continue;
+                    }
+
+                    Solution solution = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue);
+                    Assert.IsTrue(solution.IsShortest);
+                    List<GameAction> actions = solution.Actions;
+                    int expected = ExhaustivePlans(gameData, inventory, target, progressLevel, MaxCost);
+                    string description = $"game {game}, query {query}, target {target.Name}, level {progressLevel}, inventory [{string.Join(", ", inventory.Select(pair => $"{pair.Key.Name} x{pair.Value}"))}]";
+                    if (expected < 0)
+                    {
+                        Assert.IsTrue(actions.Count == 0 || actions.Count > MaxCost, description);
+                    }
+                    else
+                    {
+                        Assert.HasCount(expected, actions, description);
+                        compared++;
+                        longPlans += expected >= 10 ? 1 : 0;
+                        // With a hundred times as many of every owned Monster, is the plan shorter? Then the inventory was too small for what the cheapest plan wants.
+                        Dictionary<Monster, int> plenty = inventory.ToDictionary(pair => pair.Key, pair => pair.Value * 100);
+                        contended += Solve(gameData, plenty, target, progressLevel).Count < expected ? 1 : 0;
+                    }
+                    if (actions.Count > 0)
+                    {
+                        AssertPlanWorks(gameData, inventory, target, progressLevel, actions);
+                    }
+                }
+            }
+            // Guards against the generator degenerating into trivial cases.
+            Assert.IsGreaterThan(2 * games, compared);
+            Assert.IsGreaterThan(0, contended);
+            Assert.IsGreaterThan(0, longPlans);
+        }
+
+        /// <summary>
+        /// The fewest actions that put the target in the inventory, or -1 if that takes more than maxCost actions. Computed in a different way than BruteForce, that can handle much longer plans:
+        /// for every Monster, collect every (cost, Monsters taken from the inventory) pair that some plan for that Monster has, until no new pairs turn up.
+        /// The only pairs that are left out are the ones that are no better than another pair in any respect.
+        /// </summary>
+        private static int ExhaustivePlans(GameData gameData, Dictionary<Monster, int> inventory, Monster target, int progressLevel, int maxCost)
+        {
+            int monsterCount = gameData.MonsterIdToMonster.Length;
+            int[] owned = new int[monsterCount];
+            foreach ((Monster monster, int count) in inventory)
+            {
+                owned[monster.ID] = count;
+            }
+            List<(int Cost, int[] Used)>[] plans = new List<(int Cost, int[] Used)>[monsterCount];
+            foreach (Monster monster in gameData.MonsterIdToMonster)
+            {
+                plans[monster.ID] = [];
+                if (owned[monster.ID] > 0)
+                {
+                    int[] used = new int[monsterCount];
+                    used[monster.ID] = 1;
+                    plans[monster.ID].Add((0, used));
+                }
+                if (Enum.GetValues<AcquireType>().Any(acquireType => CanAcquire(gameData, monster, acquireType, progressLevel)))
+                {
+                    plans[monster.ID].Add((1, new int[monsterCount]));
+                }
+            }
+            List<(int Result, int[] Ingredients)> synths = gameData.SynthIdToSynth
+                .Select(synth => (synth.Result.ID, synth.GetIngredients().Select(monster => monster.ID).ToArray()))
+                .ToList();
+
+            static bool NoWorse((int Cost, int[] Used) a, (int Cost, int[] Used) b) => a.Cost <= b.Cost && a.Used.Zip(b.Used).All(pair => pair.First <= pair.Second);
+
+            bool changed = true;
+            while (changed)
+            {
+                changed = false;
+                foreach ((int result, int[] ingredients) in synths)
+                {
+                    // Every way to pick one plan per ingredient, that the inventory allows.
+                    List<(int Cost, int[] Used)> combinations = [(1, new int[monsterCount])];
+                    foreach (int ingredient in ingredients)
+                    {
+                        List<(int Cost, int[] Used)> extended = [];
+                        foreach ((int cost, int[] used) in combinations)
+                        {
+                            foreach ((int planCost, int[] planUsed) in plans[ingredient])
+                            {
+                                int[] total = used.Zip(planUsed, (a, b) => a + b).ToArray();
+                                if (cost + planCost <= maxCost && total.Zip(owned).All(pair => pair.First <= pair.Second))
+                                {
+                                    extended.Add((cost + planCost, total));
+                                }
+                            }
+                        }
+                        combinations = extended;
+                    }
+                    foreach ((int Cost, int[] Used) combination in combinations)
+                    {
+                        if (!plans[result].Any(plan => NoWorse(plan, combination)))
+                        {
+                            plans[result].RemoveAll(plan => NoWorse(combination, plan));
+                            plans[result].Add(combination);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            return plans[target.ID].Count == 0 ? -1 : plans[target.ID].Min(plan => plan.Cost);
+        }
+
+        /// <summary>
+        /// The fewest actions that put the target in the inventory, found by trying everything, or -1 if that takes more than maxDepth actions.
+        /// </summary>
+        private static int BruteForce(GameData gameData, Dictionary<Monster, int> inventory, Monster target, int progressLevel, int maxDepth)
+        {
+            int monsterCount = gameData.MonsterIdToMonster.Length;
+            List<int> acquirable = gameData.MonsterIdToMonster
+                .Where(monster => Enum.GetValues<AcquireType>().Any(acquireType => CanAcquire(gameData, monster, acquireType, progressLevel)))
+                .Select(monster => monster.ID)
+                .ToList();
+            List<(int Result, int[] Ingredients)> synths = gameData.SynthIdToSynth
+                .Select(synth => (synth.Result.ID, synth.GetIngredients().Select(monster => monster.ID).ToArray()))
+                .ToList();
+
+            byte[] start = new byte[monsterCount];
+            foreach ((Monster monster, int count) in inventory)
+            {
+                start[monster.ID] = (byte)count;
+            }
+            HashSet<string> seen = [Convert.ToBase64String(start)];
+            List<byte[]> frontier = [start];
+            for (int depth = 1; depth <= maxDepth; depth++)
+            {
+                List<byte[]> next = [];
+                foreach (byte[] state in frontier)
+                {
+                    foreach (int monster in acquirable)
+                    {
+                        if (monster == target.ID)
+                        {
+                            return depth;
+                        }
+                        byte[] child = (byte[])state.Clone();
+                        child[monster]++;
+                        if (seen.Add(Convert.ToBase64String(child)))
+                        {
+                            next.Add(child);
+                        }
+                    }
+                    foreach ((int result, int[] ingredients) in synths)
+                    {
+                        byte[] child = (byte[])state.Clone();
+                        bool possible = true;
+                        foreach (int ingredient in ingredients)
+                        {
+                            if (child[ingredient] == 0)
+                            {
+                                possible = false;
+                                break;
+                            }
+                            child[ingredient]--;
+                        }
+                        if (!possible)
+                        {
+                            continue;
+                        }
+                        if (result == target.ID)
+                        {
+                            return depth;
+                        }
+                        child[result]++;
+                        if (seen.Add(Convert.ToBase64String(child)))
+                        {
+                            next.Add(child);
+                        }
+                    }
+                }
+                frontier = next;
+            }
+            return -1;
+        }
+
+        private static GameData CreateRandomGame(Random random, int minMonsters = 6, int maxMonsters = 10, int scoutChance = 45, int minSyntheses = 4, int maxSyntheses = 12)
+        {
+            string[] families = ["Slime", "Dragon"];
+            string[] ranks = ["G", "F", "E"];
+            int monsterCount = random.Next(minMonsters, maxMonsters);
+            List<MonsterJson> monstersJson = [];
+            List<MonsterLocationJson> monsterLocationsJson = [];
+            List<string> names = [];
+            for (int i = 0; i < monsterCount; i++)
+            {
+                string name = $"M{i}";
+                names.Add(name);
+                monstersJson.Add(new MonsterJson(i + 1, random.Next(1, 3), random.Next(1, 4), i + 1, name, null, null, name, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null));
+                int roll = random.Next(100);
+                if (roll < scoutChance)
+                {
+                    // Scoutable from the start, or only after the second area is unlocked.
+                    string location = roll < scoutChance * 2 / 3 ? "L0" : "L1";
+                    monsterLocationsJson.Add(new MonsterLocationJson(i + 1, name, name, [new LocationJson(location, location, [], [], false)]));
+                }
+            }
+
+            string Ingredient() => random.Next(100) < 30
+                ? $"{families[random.Next(families.Length)]} Family ({ranks[random.Next(ranks.Length)]})"
+                : names[random.Next(names.Count)];
+
+            List<SynthesisJson> synthesesJson = [];
+            int synthCount = random.Next(minSyntheses, maxSyntheses);
+            for (int i = 0; i < synthCount; i++)
+            {
+                string result = names[random.Next(names.Count)];
+                if (random.Next(100) < 12)
+                {
+                    synthesesJson.Add(new GrandparentSynthesisJson(result, names[random.Next(names.Count)], names[random.Next(names.Count)], names[random.Next(names.Count)], names[random.Next(names.Count)]));
+                }
+                else
+                {
+                    synthesesJson.Add(new ParentSynthesisJson(result, Ingredient(), Ingredient()));
+                }
+            }
+
+            List<LocationProgression> locationProgressionsJson = [new("L0", 1, null, null), new("L1", 2, null, null)];
+            return GameDataUtils.GetGameData(monsterLocationsJson, synthesesJson, monstersJson, locationProgressionsJson, new List<EggTypeJson>(), new List<EggGradeUnlockJson>());
+        }
+    }
+}

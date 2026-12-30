@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Yggdrasil is a synthesis planner for a monster-collecting game: given the player's inventory, a target monster and how far they have progressed, it should produce the shortest ordered list of scout / egg / synthesize actions that yields the target. The data layer is built; the solver itself (`SolverUtils.Solve`) is an unimplemented stub, and the web UI is still the default Blazor template.
+Yggdrasil is a synthesis planner for a monster-collecting game: given the player's inventory, a target monster and how far they have progressed, it should produce the shortest ordered list of scout / egg / synthesize actions that yields the target. The data layer and the solver (`SolverUtils.Solve`) are built; the web UI is still the default Blazor template.
 
 ## Commands
 
@@ -14,7 +14,7 @@ Requires the .NET 11 SDK (`net11.0`, set for every project in `Directory.Build.p
 dotnet build                                   # build everything
 dotnet test                                    # run all tests (MSTest)
 dotnet test --filter "Name=TestGetGameData"    # run a single test by method name
-dotnet test --filter "Name~Deserialize"        # run tests whose name contains a substring
+dotnet test --filter "Name~Deserialize"        # run tests whose name contains a substring (needed for [DataRow] tests)
 dotnet run --project WebApp                    # serve the Blazor WASM app at http://localhost:5000
 ```
 
@@ -45,9 +45,10 @@ Three projects:
    - `computed/` — derived tables (`Syntheses.json`, `MonsterLocations.json`).
    - `reference/` — hand-maintained progression tables (`LocationProgression.json`, `EggGradeUnlock.json`), snake_case keys mapped with `[JsonPropertyName]`.
 2. **`Json/*JsonUtils.cs`** — one static class per data file, each with a `ResourcePath` constant, a record matching the JSON shape, and a `Get…Json()` loader built on `JsonUtils.GetJsonObject<T>`. Adding a data file means adding one of these and a matching deserialize-count test.
-3. **`Main/GameDataUtils.cs`** — `GetGameData()` turns the JSON records into a `GameData` record: a set of precomputed lookup tables (arrays indexed by monster ID or by progression level) intended to be built once and shared by the solver.
-4. **`Main/SolverUtils.cs`** — defines the output vocabulary (`GameAction` → `AcquireAction` with `AcquireType` Scout/Egg/Special, or `SynthAction`) and the `Solve` signature. The body throws `NotImplementedException`; its XML doc comment is the spec for the intended behaviour. The solver tests in `Tests/Tests.cs` are commented out and use older signatures.
-5. **`Main/InventoryUtils.cs`** — `Inventory` is an `[InlineArray(526)]` struct of `byte` counts indexed by monster ID, with value equality and hashing so it can serve as a search-state key. Its extension methods take the struct by value and return the modified copy.
+3. **`Main/GameDataUtils.cs`** — `GetGameData()` turns the JSON records into a `GameData` record: a set of precomputed lookup tables (arrays indexed by monster ID or by progression level) intended to be built once and shared by the solver. Its last member is the `SolverIndex`.
+4. **`Main/SolverIndexUtils.cs`** — `SolverIndex` is the solver's own view of the game data: flat arrays of the syntheses (ingredients, "used in" and "produced by" lists) and, per progression level, how each monster can be acquired and its from-scratch cost (`ScratchCosts`, the fewest actions with an empty inventory) with the synthesis that achieves it.
+5. **`Main/SolverUtils.cs`** — the output vocabulary (`GameAction` → `AcquireAction` with `AcquireType` Scout/Egg/Special, or `SynthAction`) and the solver. See "The solver" below.
+6. **`Main/InventoryUtils.cs`** — `Inventory` is an `[InlineArray(526)]` struct of `byte` counts indexed by monster ID, with value equality and hashing so it can serve as a search-state key. Its extension methods take the struct by value and return the modified copy.
 
 ### Domain rules encoded in `GameDataUtils`
 
@@ -61,6 +62,23 @@ These are easy to miss and span several methods:
 - **Monster acquisition classes.** A monster that is neither scoutable anywhere nor the result of any synthesis is "special"; those with an egg type are egg-only (unlocked at the location given by `EggGradeUnlock.json`), and the remainder are `SpeciallyObtainedMonsters`.
 - **Progression levels** are the 35 entries of `LocationProgression.json` ordered by `unlock_order`, used as indices 0–34. The per-level scoutable and egg-only sets are cumulative (`UnionSets`): each level includes everything from earlier levels.
 
+### The solver (`Main/SolverUtils.cs`)
+
+`Solve(gameData, inventory, target, progressLevel)` returns the shortest list of actions, with syntheses scheduled as early as possible. It is `SolveWithLimit(..., DefaultSearchLimit).Actions`; `SolveWithLimit` also returns `IsShortest`, and takes the search limit (`long.MaxValue` = always exact). Both are pure: no static mutable state, and limits count search steps rather than time, so results are deterministic. Keep it that way.
+
+The XML doc comments in the file explain each part and why it is correct. The shape of it:
+
+- A plan is a tree: each monster in it is taken from the inventory (0 actions), acquired (1) or synthesized (1 + its ingredients). Without an inventory the cost of a monster is a fixed number (`ScratchCosts`). Pretending owned monsters are unlimited gives a lower bound (`ComputeRelaxedCosts`); if it equals the from-scratch cost, the from-scratch plan is returned.
+- Otherwise `ReducedSearch` builds a reduced graph of only the monsters the inventory can make cheaper, tightens the lower bound by pricing the owned monsters that are in short supply (`TunePrices`, a Lagrangian relaxation), and finds a first plan greedily (`Dive`).
+- While the best plan costs more than the lower bound, `Improve` runs `LabelSearch`: a dynamic program over (cost, how many of each contended owned monster is used) per monster. Run with a cap on labels per monster it is a fast plan finder; run without, it is exact. The stages and their share of the search limit are the two `Stage…` arrays at the top of the class.
+- `PlanTree.ToActions` turns the plan into the ordered action list.
+
+The hard inputs are long plans (the most expensive monsters) where a dozen or more owned monster types are each wanted more often than they are owned; only those reach the default limit, and then the best plan found is returned with `IsShortest == false`.
+
 ### Tests as data invariants
 
 Most tests in `Tests/Tests.cs` assert exact counts (526 monsters, 144821 syntheses, 35 locations, and so on). Any change to the JSON data or to the pruning logic will shift these numbers, so expect to re-derive and update them deliberately. Where a code comment and a test disagree on a size (the `SynthIdToSynth` comment says 166307), the test is current.
+
+### Solver tests
+
+`Tests/SolverTests.cs` holds the solver tests (the commented-out solver tests at the bottom of `Tests/Tests.cs` are obsolete). Two of them are the exactness checks and must keep passing after any change to the solver: `TestSolveMatchesBruteForce` compares against a breadth-first search over all action sequences on small random games, and `TestSolveMatchesExhaustivePlans` compares against a naive enumeration of all (cost, inventory use) pairs on larger random games with contended inventories. Both build their games through `GetGameData` with synthetic JSON records. `TestSolveRandomInventories` runs about 2,350 random queries on the real data and checks that every plan actually works when simulated.
