@@ -1,14 +1,12 @@
-name: GitHub Pages Deployment
+name: github pages
 
 on:
   push:
     branches:
-      - main
+      - master
 
 jobs:
   deploy:
-    permissions:
-      contents: write
     runs-on: ubuntu-latest
     steps:
       # Checkout the code
@@ -19,10 +17,12 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 11.0.x
+      - name: Install .NET WebAssembly Tools
+        run: dotnet workload install wasm-tools
 
       # Publish the site
       - name: Publish
-        run: dotnet publish ./WebApp/WebApp.csproj -c:Release -o:publish -p:GHPages=true
+        run: dotnet publish Yggdrasil.sln -c:Release -o:publish -p:GHPages=true
 
       # Deploy the site
       - name: Deploy
@@ -31,4 +31,3 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: publish/wwwroot
           force_orphan: true
-          publish_branch: gh-pages
