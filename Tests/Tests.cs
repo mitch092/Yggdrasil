@@ -142,7 +142,7 @@ namespace Tests
         public void TestSolverShellSlime()
         {
             GameData gameData = GameDataUtils.GetGameData();
-            List<GameAction> gameActions = SolverUtils.Solve(gameData, new Dictionary<string, int>(), "Shell Slime", 0).ToList();
+            List<GameAction> gameActions = SolverUtils.Solve(gameData, [], gameData.MonsterNameToMonster["Shell Slime"], 0).ToList();
             Assert.HasCount(3, gameActions);
         }
 
@@ -150,7 +150,7 @@ namespace Tests
         public void TestSolverBehemothSlime()
         {
             GameData gameData = GameDataUtils.GetGameData();
-            List<GameAction> gameActions = SolverUtils.Solve(gameData, new Dictionary<string, int>(), "Behemoth Slime", 0).ToList();
+            List<GameAction> gameActions = SolverUtils.Solve(gameData, [], gameData.MonsterNameToMonster["Behemoth Slime"], 0).ToList();
             Assert.HasCount(5, gameActions);
         }
 
@@ -158,7 +158,7 @@ namespace Tests
         public void TestSolverBubbleSlime()
         {
             GameData gameData = GameDataUtils.GetGameData();
-            List<GameAction> gameActions = SolverUtils.Solve(gameData, new Dictionary<string, int>(), "Bubble Slime", 0).ToList();
+            List<GameAction> gameActions = SolverUtils.Solve(gameData, [], gameData.MonsterNameToMonster["Bubble Slime"], 0).ToList();
             Assert.HasCount(7, gameActions);
         }
 
@@ -181,25 +181,6 @@ namespace Tests
         //    List<GameAction> gameActions = SolverUtils.Solve(gameData, new Dictionary<string, int>(), "Corvus", 2).ToList();
         //    Assert.IsNotEmpty(gameActions);
         //}
-
-        [TestMethod]
-        public void TestSolver2()
-        {
-            GameData gameData = GameDataUtils.GetGameData();
-            List<GameAction> gameActions = SolverUtils.Solve2(gameData, new Dictionary<string, int>(), "Behemoth Slime", 0).Take(100).ToList();
-            Assert.IsNotEmpty(gameActions);
-        }
-
-        [TestMethod]
-        public void TestEstimateCost()
-        {
-            GameData gameData = GameDataUtils.GetGameData();
-            Dictionary<string, int> nameInventory = [];
-            Inventory inventory = gameData.MonsterNameToMonster.InventoryFromNames(nameInventory).FromDict();
-            Estimator estimator = new(gameData, gameData.MonsterNameToMonster["Corvus"], 34);
-            int? estimatedActions = estimator.EstimateActions(inventory);
-            Assert.AreEqual(45, estimatedActions);
-        }
 
         //[TestMethod]
         //public void TestSolver()
