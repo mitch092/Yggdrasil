@@ -25,7 +25,7 @@ Everything runs in the browser. There is no server, and nothing you enter leaves
 
 ## Development
 
-Requires the .NET 11 SDK.
+Requires the .NET 11 SDK. Publishing the site also needs the `wasm-tools` workload (`dotnet workload install wasm-tools`): the published site is compiled ahead of time to WebAssembly, which makes the solver about five times as fast in the browser. The dev server runs in the interpreter and does without the workload.
 
 ```bash
 dotnet build                  # build everything (analyzer warnings are errors)

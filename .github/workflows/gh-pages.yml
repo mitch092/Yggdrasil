@@ -20,6 +20,10 @@ jobs:
         with:
           dotnet-version: 11.0.x
 
+      # Install the tools that compile the site ahead of time to WebAssembly (RunAOTCompilation in WebApp.csproj)
+      - name: Install the WebAssembly build tools
+        run: dotnet workload install wasm-tools
+
       # Publish the site
       - name: Publish
         run: dotnet publish ./WebApp/WebApp.csproj -c:Release -o:publish -p:GHPages=true
