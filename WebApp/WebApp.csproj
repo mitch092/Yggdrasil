@@ -13,6 +13,9 @@
 		     It costs a bigger download and minutes of publishing, and it needs the wasm-tools workload (dotnet workload install wasm-tools).
 		     Only in Release, so that building, the tests and the dev server (all Debug) need no workload; they run in the interpreter. -->
 		<RunAOTCompilation>true</RunAOTCompilation>
+		<PublishTrimmed>true</PublishTrimmed>
+		<InvariantGlobalization>true</InvariantGlobalization>
+		<BlazorWebAssemblyEnableLinking>true</BlazorWebAssemblyEnableLinking>
 	</PropertyGroup>
 
 	<ItemGroup>
