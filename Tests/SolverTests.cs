@@ -160,24 +160,33 @@ namespace Tests
         }
 
         /// <summary>
-        /// Random inventories on the real game: every plan must work, owning Monsters must never make a plan longer, and all but a few plans must be proven to be the shortest within the default search limit.
+        /// Random inventories on the real game: every plan must work and be proven to be the shortest, and owning Monsters must never make a plan longer.
+        /// The rows differ in how many different Monsters an inventory holds at most, and how many of each. The large inventories are the hard ones for the Solver:
+        /// they hold dozens of different Monsters that a plan wants more of than the player owns, and some of their targets cannot be made at all although every ingredient seems to be within reach.
+        ///
+        /// The expected numbers are the number of queries and the total length of all plans. They are regression values, from when the Solver's two exact searches were checked against each other
+        /// on these inventories. A total only changes if some plan gets longer or shorter, so like the counts in Tests.cs it has to be derived again when the game data changes, and only then.
         /// </summary>
         [TestMethod]
-        public void TestSolveRandomInventories()
+        [DataRow(12345, 25, 4, 2350, 12708)]
+        [DataRow(2, 25, 4, 2336, 14176)]
+        [DataRow(1, 60, 6, 2275, 10118)]
+        [DataRow(9, 150, 2, 2073, 7642)]
+        public void TestSolveRandomInventories(int seed, int maxOwnedTypes, int maxOwnedCount, int expectedQueries, int expectedActions)
         {
             GameData gameData = RealGameData;
-            Random random = new(12345);
+            Random random = new(seed);
             Monster[] monsters = gameData.MonsterIdToMonster;
             int solved = 0;
-            int unproven = 0;
+            int totalActions = 0;
             for (int round = 0; round < 300; round++)
             {
                 int progressLevel = random.Next(35);
                 Dictionary<Monster, int> inventory = [];
-                int size = random.Next(1, 25);
+                int size = random.Next(1, maxOwnedTypes);
                 for (int i = 0; i < size; i++)
                 {
-                    inventory[monsters[random.Next(monsters.Length)]] = random.Next(1, 4);
+                    inventory[monsters[random.Next(monsters.Length)]] = random.Next(1, maxOwnedCount);
                 }
                 for (int i = 0; i < 8; i++)
                 {
@@ -186,11 +195,12 @@ namespace Tests
                     {
                         continue;
                     }
-                    Solution solution = SolveWithLimit(gameData, inventory, target, progressLevel, DefaultSearchLimit);
+                    Solution solution = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue);
+                    Assert.IsTrue(solution.IsShortest, $"round {round}, target {target.Name}, level {progressLevel}");
                     List<GameAction> actions = solution.Actions;
                     int scratchCost = gameData.SolverIndex.ScratchCosts[progressLevel][target.ID];
                     solved++;
-                    unproven += solution.IsShortest ? 0 : 1;
+                    totalActions += actions.Count;
                     if (actions.Count > 0)
                     {
                         AssertPlanWorks(gameData, inventory, target, progressLevel, actions);
@@ -202,9 +212,8 @@ namespace Tests
                     }
                 }
             }
-            // The plans that are not proven are the very long ones, for the most expensive Monsters in the game, with a dozen or more different owned Monsters in short supply.
-            Assert.IsGreaterThan(2000, solved);
-            Assert.IsLessThanOrEqualTo(5, unproven);
+            Assert.AreEqual(expectedQueries, solved);
+            Assert.AreEqual(expectedActions, totalActions);
         }
 
         /// <summary>
@@ -232,7 +241,7 @@ namespace Tests
                 {
                     continue;
                 }
-                Solution exact = SolveWithLimit(gameData, inventory, target, progressLevel, 50 * DefaultSearchLimit);
+                Solution exact = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue);
                 Assert.IsTrue(exact.IsShortest);
                 foreach (long searchLimit in new long[] { 0, 1000, 100_000 })
                 {
@@ -255,7 +264,29 @@ namespace Tests
         }
 
         /// <summary>
-        /// The exactness test. Generates small random games, and compares the Solver against a breadth first search over every possible sequence of actions.
+        /// Solves with both of the Solver's exact searches together, which is what Solve does, and with each of them on its own (see SolverUtils.ExactSearch).
+        /// Every one of them must prove its plan to be the shortest, so all plans must be equally long, and all must work. Returns the plan that Solve gives.
+        /// </summary>
+        private static List<GameAction> SolveEveryWay(GameData gameData, Dictionary<Monster, int> inventory, Monster target, int progressLevel, string description)
+        {
+            Solution solution = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue);
+            Assert.IsTrue(solution.IsShortest, description);
+            CollectionAssert.AreEqual(solution.Actions, Solve(gameData, inventory, target, progressLevel), description);
+            foreach (ExactSearch exactSearch in new[] { ExactSearch.Labels, ExactSearch.WideLabels, ExactSearch.Counts })
+            {
+                Solution other = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue, exactSearch);
+                Assert.IsTrue(other.IsShortest, $"{description}, {exactSearch}");
+                Assert.HasCount(solution.Actions.Count, other.Actions, $"{description}, {exactSearch}");
+                if (other.Actions.Count > 0)
+                {
+                    AssertPlanWorks(gameData, inventory, target, progressLevel, other.Actions);
+                }
+            }
+            return solution.Actions;
+        }
+
+        /// <summary>
+        /// The exactness test. Generates small random games, and compares the Solver (see SolveEveryWay) against a breadth first search over every possible sequence of actions.
         /// The games are small enough for that search to be feasible, but have everything the real game has:
         /// specific and family based recipes, 4 ingredient recipes, Monsters that unlock later, and inventories too small for what the cheapest plan wants.
         /// </summary>
@@ -285,11 +316,9 @@ namespace Tests
                         continue;
                     }
 
-                    Solution solution = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue);
-                    Assert.IsTrue(solution.IsShortest);
-                    List<GameAction> actions = solution.Actions;
-                    int expected = BruteForce(gameData, inventory, target, progressLevel, MaxDepth);
                     string description = $"game {game}, query {query}, target {target.Name}, level {progressLevel}, inventory [{string.Join(", ", inventory.Select(pair => $"{pair.Key.Name} x{pair.Value}"))}]";
+                    List<GameAction> actions = SolveEveryWay(gameData, inventory, target, progressLevel, description);
+                    int expected = BruteForce(gameData, inventory, target, progressLevel, MaxDepth);
                     if (expected < 0)
                     {
                         Assert.IsTrue(actions.Count == 0 || actions.Count > MaxDepth, description);
@@ -312,7 +341,7 @@ namespace Tests
         }
 
         /// <summary>
-        /// A second exactness test, with larger random games, larger inventories and much longer plans than the brute force search can handle.
+        /// A second exactness test (again of every way to solve, see SolveEveryWay), with larger random games, larger inventories and much longer plans than the brute force search can handle.
         /// It is aimed at the hard case: plans that want more of the owned Monsters than the player owns, so that the Solver has to decide where to use them.
         /// </summary>
         [TestMethod]
@@ -345,11 +374,9 @@ namespace Tests
                         continue;
                     }
 
-                    Solution solution = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue);
-                    Assert.IsTrue(solution.IsShortest);
-                    List<GameAction> actions = solution.Actions;
-                    int expected = ExhaustivePlans(gameData, inventory, target, progressLevel, MaxCost);
                     string description = $"game {game}, query {query}, target {target.Name}, level {progressLevel}, inventory [{string.Join(", ", inventory.Select(pair => $"{pair.Key.Name} x{pair.Value}"))}]";
+                    List<GameAction> actions = SolveEveryWay(gameData, inventory, target, progressLevel, description);
+                    int expected = ExhaustivePlans(gameData, inventory, target, progressLevel, MaxCost);
                     if (expected < 0)
                     {
                         Assert.IsTrue(actions.Count == 0 || actions.Count > MaxCost, description);

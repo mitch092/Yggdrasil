@@ -64,16 +64,20 @@ These are easy to miss and span several methods:
 
 ### The solver (`Main/SolverUtils.cs`)
 
-`Solve(gameData, inventory, target, progressLevel)` returns the shortest list of actions, with syntheses scheduled as early as possible. It is `SolveWithLimit(..., DefaultSearchLimit).Actions`; `SolveWithLimit` also returns `IsShortest`, and takes the search limit (`long.MaxValue` = always exact). Both are pure: no static mutable state, and limits count search steps rather than time, so results are deterministic. Keep it that way.
+`Solve(gameData, inventory, target, progressLevel)` returns the shortest list of actions, with syntheses scheduled as early as possible. It always searches until its plan is proven to be the shortest: it is `SolveWithLimit(..., long.MaxValue).Actions`. `SolveWithLimit` takes a search limit and also returns `IsShortest`, for a caller that prefers a bounded amount of work to a proof. Both are pure: no static mutable state, and limits count search steps rather than time, so results are deterministic. Keep it that way.
 
 The XML doc comments in the file explain each part and why it is correct. The shape of it:
 
 - A plan is a tree: each monster in it is taken from the inventory (0 actions), acquired (1) or synthesized (1 + its ingredients). Without an inventory the cost of a monster is a fixed number (`ScratchCosts`). Pretending owned monsters are unlimited gives a lower bound (`ComputeRelaxedCosts`); if it equals the from-scratch cost, the from-scratch plan is returned.
-- Otherwise `ReducedSearch` builds a reduced graph of only the monsters the inventory can make cheaper, tightens the lower bound by pricing the owned monsters that are in short supply (`TunePrices`, a Lagrangian relaxation), and finds a first plan greedily (`Dive`).
-- While the best plan costs more than the lower bound, `Improve` runs `LabelSearch`: a dynamic program over (cost, how many of each contended owned monster is used) per monster. Run with a cap on labels per monster it is a fast plan finder; run without, it is exact. The stages and their share of the search limit are the two `Stage…` arrays at the top of the class.
+- Otherwise `ReducedSearch` builds a reduced graph of only the monsters the inventory can make cheaper, tightens the lower bound by pricing the owned monsters that are in short supply (`TunePrices`, a Lagrangian relaxation), finds a first plan greedily (`Dive`), and usually a better one with a narrow label search.
+- While the best plan still costs more than the lower bound, two exact searches take turns, in turns that double in length (the loop at the end of `SolveWithLimit`):
+  - `Improve` runs `LabelSearch`: a dynamic program over (cost, how many of each contended owned monster is used) per monster. With a cap on labels per monster it is the narrow plan finder; without, it is exact. It is fast when few owned monster types are contended and hopeless with dozens, so it is not used once its labels need more than 128 bits.
+  - `Branch` runs `CountSearch`: branch and bound on how often each recipe is used, bounded by a linear program (`CountProgram`, a dual simplex in floating point). It copes with any number of contended types, but can take long over small inputs that the label search finishes at once.
 - `PlanTree.ToActions` turns the plan into the ordered action list.
 
-The hard inputs are long plans (the most expensive monsters) where a dozen or more owned monster types are each wanted more often than they are owned; only those reach the default limit, and then the best plan found is returned with `IsShortest == false`.
+Neither exact search can be dropped: each needs seconds to minutes for inputs that the other one finishes in milliseconds. The floating point in the count search can only cost time, never correctness: every bound it prunes with and every "no solution" is derived again in integer arithmetic (`Bound`, `Infeasible`), every plan is rebuilt from whole numbers and checked, and if the simplex gives up the label search finishes alone. Keep that property when changing it.
+
+Typical queries take well under a millisecond. The slow ones (a few tenths of a second, native) have a large inventory with dozens of contended monster types, or a target that cannot be made although its relaxed cost is finite.
 
 ### Tests as data invariants
 
@@ -81,4 +85,8 @@ Most tests in `Tests/Tests.cs` assert exact counts (526 monsters, 144821 synthes
 
 ### Solver tests
 
-`Tests/SolverTests.cs` holds the solver tests (the commented-out solver tests at the bottom of `Tests/Tests.cs` are obsolete). Two of them are the exactness checks and must keep passing after any change to the solver: `TestSolveMatchesBruteForce` compares against a breadth-first search over all action sequences on small random games, and `TestSolveMatchesExhaustivePlans` compares against a naive enumeration of all (cost, inventory use) pairs on larger random games with contended inventories. Both build their games through `GetGameData` with synthetic JSON records. `TestSolveRandomInventories` runs about 2,350 random queries on the real data and checks that every plan actually works when simulated.
+`Tests/SolverTests.cs` holds the solver tests (`Tests/Tests.cs` has a few small solver smoke tests, and some obsolete commented-out ones). Two of them are the exactness checks and must keep passing after any change to the solver: `TestSolveMatchesBruteForce` compares against a breadth-first search over all action sequences on small random games, and `TestSolveMatchesExhaustivePlans` compares against a naive enumeration of all (cost, inventory use) pairs on larger random games with contended inventories. Both build their games through `GetGameData` with synthetic JSON records.
+
+Both solve every query four ways (`SolveEveryWay`): the way `Solve` does, and with each exact search on its own, through the internal `SolveWithLimit(..., ExactSearch)` overload (`Yggdrasil.csproj` makes internals visible to `Tests` for this). The games are small enough that the normal way rarely gets as far as the count search, so the `ExactSearch.Counts` runs are what check it; `ExactSearch.WideLabels` checks the array-backed labels that real inputs only need if the count search gives up.
+
+`TestSolveRandomInventories` runs about 9,000 random queries on the real data, including the large inventories that are hard for the solver. Every plan must work when simulated and be proven shortest, and the total plan length per row must equal a regression value, which has to be re-derived when the game data changes (like the exact counts above).

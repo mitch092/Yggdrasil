@@ -58,16 +58,17 @@ namespace Yggdrasil.Main
         /// <param name="IsShortest">True if Actions is proven to be the shortest possible list (or, when it is empty, that the target is owned or impossible to get). False if the search limit was reached first, in which case Actions is the best list that was found.</param>
         public sealed record Solution(List<GameAction> Actions, bool IsShortest);
 
-        /// <summary>
-        /// The search limit that Solve uses. See SolveWithLimit.
-        /// </summary>
-        public const long DefaultSearchLimit = 8_000_000;
-
-        // The label searches that are tried in turn, while the best plan is not proven to be the shortest. See ReducedSearch.Improve.
-        // A search that only keeps a few labels per Monster is fast and finds good plans. A search without that limit is exact.
-        private static readonly int[] StageLabelsPerNode = [4, int.MaxValue, 32, int.MaxValue];
-        // The part of the search limit that each of those searches may use: 1 / divisor. The last one gets whatever is left.
-        private static readonly int[] StageLimitDivisors = [8, 16, 4, 1];
+        // Labels of up to this many bits are packed into one value (see ReducedSearch.Bits128). A search whose labels would need more is left to the count search.
+        private const int PackedLabelBits = 128;
+        // The first label search only keeps this many labels per Monster, and takes at most this many search steps. See ReducedSearch.Improve.
+        private const int NarrowLabelsPerNode = 4;
+        private const long NarrowSearchLimit = 2_000_000;
+        // The label searches for a goal start with this many labels per Monster, and every next one keeps this many times more.
+        private const int FirstLabelsPerNode = 4;
+        private const int LabelsPerNodeFactor = 4;
+        // The exact searches take turns. A turn of the first round is this many search steps, and every next round is this many times longer. See SolveWithLimit.
+        private const long FirstSlice = 100_000;
+        private const int SliceFactor = 2;
 
         /// <summary>
         /// Given the GameData record, an inventory, a target monster and the current progress level,
@@ -77,11 +78,9 @@ namespace Yggdrasil.Main
         /// If the targetMonster cannot be created at the current progressLevel, also returns an empty list.
         /// An example of this: Metal King Slime cannot be made at the start of the game, as Metal Slimes cannot be scouted at progressLevel 0. However, Metal Slimes can be scouted at later progressLevels.
         ///
-        /// This is a pure function: it does not modify its arguments, keeps no state between calls, and the same arguments always produce the same list.
-        ///
-        /// This is SolveWithLimit with the DefaultSearchLimit. The list is the shortest possible one, unless the search limit is reached.
-        /// That only happens for very long plans in which many different owned Monsters are each wanted more often than the player owns them. The list is then the best one that was found.
-        /// Call SolveWithLimit to find out whether that happened, or to search without a limit.
+        /// The list is always the shortest possible one: this is SolveWithLimit without a search limit.
+        /// Most inputs take well under a millisecond. The slowest ones take a few tenths of a second: those have a large inventory in which many different Monsters are each wanted more often than the player owns them.
+        /// A caller that would rather have a good plan after a bounded amount of work than the shortest plan after an unknown amount can call SolveWithLimit.
         /// </summary>
         /// <param name="gameData">A record containing pre-computed data structures designed to make this Solve method fast.</param>
         /// <param name="inventory">Contains the monsters the player currently has. I.e. 2 King Slimes, 1 Slime, 3 Platypunks</param>
@@ -90,16 +89,16 @@ namespace Yggdrasil.Main
         /// <returns></returns>
         public static List<GameAction> Solve(GameData gameData, Dictionary<Monster, int> inventory, Monster targetMonster, int progressLevel)
         {
-            return SolveWithLimit(gameData, inventory, targetMonster, progressLevel, DefaultSearchLimit).Actions;
+            return SolveWithLimit(gameData, inventory, targetMonster, progressLevel, long.MaxValue).Actions;
         }
 
         /// <summary>
-        /// Does what Solve does, with a search limit of the caller's choice, and also returns whether the list of actions is proven to be the shortest possible one.
-        /// With a searchLimit of long.MaxValue the result is always the shortest possible list, however long that takes to prove.
+        /// Does what Solve does, but stops searching after about searchLimit search steps, and also returns whether the list of actions is proven to be the shortest possible one.
+        /// With a searchLimit of long.MaxValue the result is always the shortest possible list. With a lower limit it is the best list that was found, which usually is the shortest one too.
         ///
-        /// Finding the shortest list is easy for most inputs and takes well under a millisecond. It gets hard when many different owned Monsters are each wanted more often than the player owns them,
+        /// Finding the shortest list is easy for most inputs. It gets hard when many different owned Monsters are each wanted more often than the player owns them,
         /// because then every way of dividing them over the plan has to be considered. The search limit bounds the time and memory spent on that.
-        /// It counts steps of the search rather than time, so the same arguments always produce the same result. This is a pure function, like Solve.
+        /// It counts steps of the search rather than time (a step is roughly ten nanoseconds on a desktop computer), so the same arguments always produce the same result. This is a pure function, like Solve.
         ///
         /// How it works:
         /// A plan is a tree. The target is the root, every Monster in the tree is either taken from the inventory (free), acquired (1 action), or synthesized (1 action plus its ingredients).
@@ -107,17 +106,56 @@ namespace Yggdrasil.Main
         /// 2. Pretending that every owned Monster is available in unlimited supply gives a lower bound on the real cost. If that bound equals the from-scratch cost, the inventory cannot help and the from-scratch plan is returned.
         /// 3. Otherwise only the part of the synthesis graph where the inventory can matter is kept (ReducedSearch).
         ///    The lower bound is tightened by putting a price on the owned Monsters that are in short supply (ReducedSearch.TunePrices), and a greedy search finds a first plan (ReducedSearch.Dive).
-        /// 4. While the best plan costs more than the lower bound, label searches (ReducedSearch.Improve) look for a better plan: first a narrow one, which is fast,
-        ///    then an exact one, which either finds the shortest plan or proves that the best plan is the shortest. If the exact one runs out of its part of the search limit,
-        ///    a wider inexact search tries to find a better plan first, and the exact search gets the rest of the limit.
+        /// 4. While the best plan costs more than the lower bound, searches close the gap. First a narrow label search (ReducedSearch.Improve), which is fast and usually finds the shortest plan, or one close to it.
+        ///    Then two exact searches take turns, until one of them has proven which plan is the shortest:
+        ///    - The label search (ReducedSearch.Improve again, keeping more and more labels until it leaves nothing out) looks for a plan of at most "goal" actions, where the goal starts at the lower bound:
+        ///      a search that finds nothing proves that every plan costs more than the goal, and the first search that finds a plan has found the shortest one.
+        ///      It is fast when few different owned Monsters are in short supply, and hopeless when dozens are.
+        ///    - The count search (ReducedSearch.Branch) is a branch and bound on how often each recipe is used, with a linear program for its bounds.
+        ///      It hardly notices how many owned Monsters are in short supply, but it can take long over a small input that the label search finishes at once.
+        ///    A turn is an amount of work that doubles every round, so together they take at most a few times as long as the faster one would have taken alone.
         /// </summary>
         /// <param name="gameData">A record containing pre-computed data structures designed to make this method fast.</param>
         /// <param name="inventory">Contains the monsters the player currently has. I.e. 2 King Slimes, 1 Slime, 3 Platypunks</param>
         /// <param name="targetMonster">Contains the monster the player wants to add to their inventory. I.e., Zoma</param>
         /// <param name="progressLevel">Contains an int between 0 and 34 inclusive, that represents the current progress level in the game.</param>
-        /// <param name="searchLimit">The number of search steps after which the search gives up on proving that its best plan is the shortest. Not negative.</param>
+        /// <param name="searchLimit">The number of search steps after which the search gives up on proving that its best plan is the shortest. Not negative. long.MaxValue for no limit.</param>
         /// <returns></returns>
         public static Solution SolveWithLimit(GameData gameData, Dictionary<Monster, int> inventory, Monster targetMonster, int progressLevel, long searchLimit)
+        {
+            return SolveWithLimit(gameData, inventory, targetMonster, progressLevel, searchLimit, ExactSearch.Both);
+        }
+
+        /// <summary>
+        /// Which of its two exact searches SolveWithLimit uses. The result is a shortest plan with every choice. The choice only exists for the tests, which check each search on its own.
+        /// </summary>
+        internal enum ExactSearch
+        {
+            /// <summary>
+            /// Both searches, taking turns. This is what Solve and SolveWithLimit do.
+            /// </summary>
+            Both,
+
+            /// <summary>
+            /// The label search only.
+            /// </summary>
+            Labels,
+
+            /// <summary>
+            /// The label search only, with all of its labels stored as arrays (see ReducedSearch.BitsWide).
+            /// </summary>
+            WideLabels,
+
+            /// <summary>
+            /// The count search only, and without the steps that look for a first plan before it.
+            /// </summary>
+            Counts,
+        }
+
+        /// <summary>
+        /// SolveWithLimit, with a choice of exact search that only the tests need. See ExactSearch.
+        /// </summary>
+        internal static Solution SolveWithLimit(GameData gameData, Dictionary<Monster, int> inventory, Monster targetMonster, int progressLevel, long searchLimit, ExactSearch exactSearch)
         {
             ArgumentNullException.ThrowIfNull(gameData);
             ArgumentNullException.ThrowIfNull(inventory);
@@ -160,12 +198,43 @@ namespace Yggdrasil.Main
 
             if (lowerBound < bestCost)
             {
-                // A first plan, found greedily. If it costs exactly the lower bound, it is the shortest.
-                int builtFor = bestCost;
-                ReducedSearch search = new(gameData, level, owned, relaxedCosts, target, bestCost);
-                lowerBound = Math.Max(lowerBound, search.TunePrices(bestCost));
+                // What later searches take over from earlier ones: the owned Monsters that had to be counted (see ReducedSearch.Improve), and the prices (see ReducedSearch.TunePrices).
+                bool[] trackedMonsters = new bool[monsterCount];
+                int[] monsterPrices = new int[monsterCount];
+                int packedBits = exactSearch == ExactSearch.WideLabels ? 0 : PackedLabelBits;
+                bool useCounts = exactSearch is ExactSearch.Both or ExactSearch.Counts;
+                long limitLeft = searchLimit;
+                ReducedSearch search = new(gameData, level, owned, relaxedCosts, target, bestCost, packedBits, trackedMonsters, monsterPrices);
+
+                // A turn of the count search, of at most maxWork search steps. Returns true if it found a better plan.
+                bool CountTurn(long maxWork)
+                {
+                    bool better = search.Branch(bestCost, Math.Min(limitLeft, maxWork), lowerBound);
+                    limitLeft -= Math.Min(limitLeft, search.Work);
+                    // The count search's bound holds for the plans that cost less than the plan it set out to beat.
+                    int countBound = (int)Math.Min(search.CountBound, bestCost);
+                    if (better)
+                    {
+                        bestCost = search.BestCost;
+                        bestPlan = search.BestPlan;
+                    }
+                    lowerBound = search.Complete ? bestCost : Math.Max(lowerBound, Math.Min(countBound, bestCost));
+                    return better;
+                }
+
+                // Only the tests ask for this: the count search on its own, with no plan to start from. Its first turns are a single step long, which also checks that it goes on correctly from wherever a turn ends.
+                for (long turn = 1; exactSearch == ExactSearch.Counts && lowerBound < bestCost && limitLeft > 0 && !search.CountFailed; turn = turn > long.MaxValue / 2 ? long.MaxValue : turn * 2)
+                {
+                    CountTurn(turn);
+                }
+
                 if (lowerBound < bestCost)
                 {
+                    lowerBound = Math.Max(lowerBound, search.TunePrices(bestCost, false));
+                }
+                if (lowerBound < bestCost)
+                {
+                    // A first plan, found greedily. If it costs exactly the lower bound, it is the shortest.
                     search.Dive(bestCost);
                     if (search.BestPlan != null)
                     {
@@ -174,33 +243,123 @@ namespace Yggdrasil.Main
                     }
                 }
 
-                long limitLeft = searchLimit;
-                for (int stage = 0; ; stage++)
+                int builtFor = scratchCosts[target];
+                bool narrowed = false;
+                int step = 1;
+                long previousWork = 0;
+                // What the two exact searches need to take turns (see below).
+                long slice = FirstSlice;
+                long turnLeft = slice;
+                bool countTurn = false;
+                bool labelsFit = true;
+                int width = FirstLabelsPerNode;
+                long goalWork = 0;
+                while (lowerBound < bestCost && limitLeft > 0)
                 {
                     if (builtFor != bestCost)
                     {
-                        // A better plan to beat makes the reduced graph smaller, and the lower bound better.
+                        // There is a better plan to beat than the one that the reduced graph was built for. The graph for it is smaller, and its prices give a bound that is at least as good.
                         builtFor = bestCost;
-                        search = new ReducedSearch(gameData, level, owned, relaxedCosts, target, bestCost);
-                        lowerBound = Math.Max(lowerBound, search.TunePrices(bestCost));
-                    }
-                    if (lowerBound >= bestCost || stage == StageLabelsPerNode.Length)
-                    {
-                        break;
+                        search = new ReducedSearch(gameData, level, owned, relaxedCosts, target, bestCost, packedBits, trackedMonsters, monsterPrices);
+                        lowerBound = Math.Max(lowerBound, search.TunePrices(bestCost, false));
+                        width = FirstLabelsPerNode;
+                        goalWork = 0;
+                        continue;
                     }
 
-                    long stageLimit = stage == StageLabelsPerNode.Length - 1 ? limitLeft : Math.Min(limitLeft, searchLimit / StageLimitDivisors[stage]);
-                    if (search.Improve(bestCost, StageLabelsPerNode[stage], stageLimit))
+                    // The label search leaves a search whose labels do not fit in a packed value to the count search (see PackedLabelBits), as long as there is a count search to leave it to.
+                    bool counting = useCounts && !search.CountFailed;
+                    int maxBits = counting ? PackedLabelBits : int.MaxValue;
+                    if (!narrowed)
+                    {
+                        // A narrow label search. It is fast, and usually finds a plan that is the shortest one, or close to it.
+                        narrowed = true;
+                        if (search.Improve(bestCost, NarrowLabelsPerNode, Math.Min(limitLeft, NarrowSearchLimit), lowerBound, maxBits))
+                        {
+                            bestCost = search.BestCost;
+                            bestPlan = search.BestPlan;
+                        }
+                        limitLeft -= Math.Min(limitLeft, search.Work);
+                        if (search.Complete)
+                        {
+                            // The search left nothing out after all.
+                            lowerBound = bestCost;
+                        }
+                        labelsFit = search.LabelBits <= maxBits;
+                        continue;
+                    }
+                    if (!search.Tuned && (labelsFit || !counting))
+                    {
+                        // What is left is work for the exact searches, and how much work the label search has depends on the prices: the further their bound is below the cost that a search looks for,
+                        // the more the search has to consider. So this is where it pays to tune them as well as possible. It can also raise the lower bound, which makes searches unnecessary.
+                        lowerBound = Math.Max(lowerBound, search.TunePrices(bestCost, true));
+                        continue;
+                    }
+
+                    // Two exact searches take turns: the label search and the count search. Each is fast where the other is slow, and it is hard to tell beforehand which one it will be.
+                    // A turn is an amount of work, which doubles every round. So the total work is never much more than a few times that of the faster search.
+                    if (counting && (countTurn || !labelsFit))
+                    {
+                        if (!CountTurn(slice))
+                        {
+                            // The turn is over. (A turn in which the count search finds a better plan is not: the graph is rebuilt for that plan, and the count search starts over on it.)
+                            countTurn = false;
+                            slice = slice > long.MaxValue / SliceFactor ? long.MaxValue : slice * SliceFactor;
+                            turnLeft = slice;
+                        }
+                        continue;
+                    }
+
+                    // An exact label search for a plan of at most "goal" actions. The goal starts at the lower bound: a search for cheap plans only is a small search.
+                    // A search that finds nothing raises the lower bound, and the first search that finds something has found the shortest plan.
+                    if (bestCost == Unobtainable && lowerBound >= ReducedSearch.FarActions)
+                    {
+                        // The prices say that a plan, if there is one at all, is far longer than any plan that is likely to exist. Going up goal by goal would take long, so search without a goal.
+                        step = ReducedSearch.MaxActions;
+                    }
+                    long goal = Math.Min((long)lowerBound + step - 1, (long)bestCost - 1);
+                    int costToBeat = goal >= ReducedSearch.MaxActions ? bestCost : (int)goal + 1;
+                    // The search for a goal starts narrow and gets wider, until it finds a plan or has left nothing out. A narrow search that fails is cheap next to the wide one that follows it,
+                    // and a plan that exists is usually found long before the search is wide enough to be exact.
+                    long budget = counting ? Math.Min(limitLeft, turnLeft) : limitLeft;
+                    bool found = search.Improve(costToBeat, width, budget, lowerBound, maxBits);
+                    bool complete = search.Complete;
+                    bool stopped = search.Work >= budget;
+                    labelsFit = search.LabelBits <= maxBits;
+                    goalWork += search.Work;
+                    limitLeft -= Math.Min(limitLeft, search.Work);
+                    turnLeft -= Math.Min(turnLeft, search.Work);
+                    if (found)
                     {
                         bestCost = search.BestCost;
                         bestPlan = search.BestPlan;
                     }
-                    limitLeft -= Math.Min(limitLeft, search.Work);
-                    if (search.Complete)
+                    if (complete && found)
                     {
-                        // The search left nothing out. So its plan is the shortest, or it found none because there is none shorter than the best plan.
                         lowerBound = bestCost;
-                        break;
+                    }
+                    else if (complete)
+                    {
+                        // If the search did not have to leave out anything for costing too much, then there is no plan at any cost.
+                        lowerBound = search.Pruned ? costToBeat : bestCost;
+                        // Starting over is cheap as long as every goal is much more work than the one before. Where it is not, the goal goes up faster.
+                        step = goalWork < 2 * previousWork ? Math.Min(step * 2, ReducedSearch.MaxActions) : Math.Max(1, step / 2);
+                        previousWork = goalWork;
+                    }
+                    if (found || complete)
+                    {
+                        width = FirstLabelsPerNode;
+                        goalWork = 0;
+                    }
+                    else if (!stopped && labelsFit)
+                    {
+                        // The search left something out, and not for lack of work: the next one keeps more labels.
+                        width = width > int.MaxValue / LabelsPerNodeFactor ? int.MaxValue : width * LabelsPerNodeFactor;
+                    }
+                    if (counting && (turnLeft <= 0 || stopped))
+                    {
+                        // The turn is over. A search that it cut short runs again in the label search's next turn, which is longer.
+                        countTurn = true;
                     }
                 }
             }
@@ -289,6 +448,22 @@ namespace Yggdrasil.Main
                 synths.Add(NoSynthesis);
                 kinds.Add(Pending);
                 return monsters.Count - 1;
+            }
+
+            /// <summary>
+            /// The number of actions in the plan.
+            /// </summary>
+            public int Cost
+            {
+                get
+                {
+                    int cost = 0;
+                    foreach (byte kind in kinds)
+                    {
+                        cost += kind is Acquired or Synthesized ? 1 : 0;
+                    }
+                    return cost;
+                }
             }
 
             public void TakeFromInventory(int node) => kinds[node] = FromInventory;
@@ -415,11 +590,12 @@ namespace Yggdrasil.Main
         ///   This collapses the hundreds of interchangeable family * family Syntheses into a handful of recipes.
         /// - Recipes that cannot be part of a plan cheaper than the cost to beat are left out.
         ///
-        /// It has three parts:
+        /// It has four parts:
         /// - TunePrices computes a lower bound on the cost of any plan.
         /// - Dive finds a first plan greedily. It keeps a multiset of goals (Monsters that still have to be made) and the remaining inventory, and repeatedly takes a goal and picks the most promising way to make it.
         ///   Two rules need no choice, because following them never makes a plan worse: an ingredient that is still in the inventory is taken from it, and an ingredient that can be acquired is acquired.
         /// - Improve finds better plans, and the best plan, with a label search (LabelSearch).
+        /// - Branch does the same with a count search (CountSearch), which is the faster of the two when many different owned Monsters are in short supply.
         ///
         /// Costs in this class are scaled by Scale, so that prices can be fractions of an action.
         /// </summary>
@@ -428,7 +604,7 @@ namespace Yggdrasil.Main
             private const int Scale = 1 << 12;
             // Costs at or above this (about 262000 actions) are treated as impossible. This keeps all sums far from overflowing.
             private const int Infinite = int.MaxValue / 2;
-            private const int MaxActions = Infinite / Scale;
+            public const int MaxActions = Infinite / Scale;
             private const int OptionScratch = -1;
             private const int OptionSource = -2;
             private const int OptionAcquire = -3;
@@ -440,9 +616,29 @@ namespace Yggdrasil.Main
             private const int CostCacheLimit = 4096;
             private const int MaxDiveSteps = 2000;
             private const int DiveStepsPerNode = 8;
-            private const int MaxUsageBits = 128;
+            private const int MaxDiveRelaxations = 256;
+            // No plan of at most MaxActions actions has more leaves than this, so owning more of a Monster than this makes no difference.
+            private const int MaxUses = (3 * MaxActions) + 1;
+            private const int NotComputed = int.MinValue;
+            private const int DropImpossible = -1;
+            private const int DropToScratch = -2;
             private const int MaxTuningIterations = 400;
-            private const int TuningPatience = 8;
+            private const long NoSolution = long.MinValue;
+            // How many steps in a row may fail to raise the bound before the tuning gives up on a level: in the quick tuning, in the thorough tuning, and in the thorough tuning once its steps are shorter.
+            private const int QuickPatience = 8;
+            private const int ThoroughPatience = 24;
+            private const int LadderPatience = 8;
+            // How often the thorough tuning halves its steps before it gives up on a level.
+            private const int LadderSteps = 3;
+            private const int RecoveryStreak = 3;
+            private const double Deflection = 1.5;
+            // A bound this close below a level counts as at the level, and one this close counts if the steps no longer get it closer.
+            private const int LevelTolerance = Scale / 512;
+            private const int CloseTolerance = Scale / 64;
+            /// <summary>
+            /// Where there is no plan to beat, the prices are not tuned further than a bound of this many actions.
+            /// </summary>
+            public const int FarActions = 4096;
             private const int Root = 0;
 
             private readonly GameData gameData;
@@ -468,12 +664,25 @@ namespace Yggdrasil.Main
             private readonly int[] usedInStarts;
             private readonly int[] usedIn;
 
+            // Lookups for the label search, made when they are first needed. See DropTarget.
+            private readonly int packedBits;
+            private readonly bool[] trackedMonsters;
+            private readonly int[] monsterPrices;
+            private Dictionary<(int Result, ulong Key), int>? recipeIndex;
+            private int[]? dropTargets;
+
             // Prices. An owned Monster costs its price per use in the lower bound, and the bound is refunded price * remaining. See TunePrices.
             private readonly int[] prices;
 
-            // Scratch space for Relax.
+            // The lower bound that the prices give, scaled, or NoSolution before the first tuning.
+            private long priceBound = NoSolution;
+            private readonly long[] excess;
+
+            // Scratch space for Relax, and the nodes in the order in which the last Relax finalized them.
             private readonly PriorityQueue<int, int> queue = new();
             private readonly bool[] finalized;
+            private readonly int[] finalOrder;
+            private int finalCount;
             private readonly int[] sources;
             private readonly int[] trialCosts;
             private readonly int[] trialOptions;
@@ -491,10 +700,24 @@ namespace Yggdrasil.Main
             private long goalCost;
             private long spent;
             private long refund;
+            private bool tookLast;
+            private int diveRelaxations;
+
+            // True if the cost to beat kept a Synthesis out of the graph.
+            private readonly bool costPruned;
 
             public long Work { get; private set; }
+            /// <summary>
+            /// The number of bits that the labels of the last label search needed. See SlotLayout.
+            /// </summary>
+            public int LabelBits { get; private set; }
             private bool[]? tracked;
             public bool Complete { get; private set; }
+            public bool Pruned { get; private set; }
+            /// <summary>
+            /// True once more tuning cannot be expected to raise the bound of the prices. See TunePrices.
+            /// </summary>
+            public bool Tuned { get; private set; }
             public int BestCost { get; private set; }
             public PlanTree? BestPlan { get; private set; }
 
@@ -502,8 +725,11 @@ namespace Yggdrasil.Main
             /// Builds the reduced graph for plans that cost less than costToBeat actions.
             /// Nodes are discovered from the target downwards, in order of "context": the least that the rest of a plan around that node can cost.
             /// </summary>
-            public ReducedSearch(GameData gameData, int level, int[] owned, int[] relaxedCosts, int target, int costToBeat)
+            public ReducedSearch(GameData gameData, int level, int[] owned, int[] relaxedCosts, int target, int costToBeat, int packedBits, bool[] trackedMonsters, int[] monsterPrices)
             {
+                this.packedBits = packedBits;
+                this.trackedMonsters = trackedMonsters;
+                this.monsterPrices = monsterPrices;
                 this.gameData = gameData;
                 this.level = level;
                 this.relaxedCosts = relaxedCosts;
@@ -524,7 +750,9 @@ namespace Yggdrasil.Main
                 List<int> ingredientStarts = [0];
                 List<int> ingredients = [];
                 Dictionary<ulong, int> candidateByKey = [];
-                Dictionary<int, int> bestPartners = [];
+                // Per Monster the partner that was found for it, valid while the stamp is the number of the node that is being expanded.
+                int[] bestPartners = new int[index.MonsterCount];
+                int[] partnerStamps = new int[index.MonsterCount];
                 List<(int Synth, int Fixed, int Lower)> candidates = [];
                 Span<int> reducible = stackalloc int[MaxIngredients];
 
@@ -564,12 +792,24 @@ namespace Yggdrasil.Main
                         candidates.Clear();
                         candidateByKey.Clear();
 
-                        // For every ingredient of a 2 ingredient Synthesis of this Monster, find the partner that is cheapest to make from scratch.
-                        bestPartners.Clear();
+                        // For every ingredient of a 2 ingredient Synthesis of this Monster, the partner that is cheapest to make from scratch. Found when the first Synthesis needs it.
+                        int stamp = node + 1;
+                        bool partnersKnown = false;
                         void Partner(int ingredient, int partner)
                         {
-                            if (!bestPartners.TryGetValue(ingredient, out int best)
-                                || (scratchCosts[partner], relaxedCosts[partner], partner).CompareTo((scratchCosts[best], relaxedCosts[best], best)) < 0)
+                            if (partnerStamps[ingredient] != stamp)
+                            {
+                                partnerStamps[ingredient] = stamp;
+                                bestPartners[ingredient] = partner;
+                                return;
+                            }
+                            int best = bestPartners[ingredient];
+                            int difference = scratchCosts[partner] - scratchCosts[best];
+                            if (difference == 0)
+                            {
+                                difference = relaxedCosts[partner] - relaxedCosts[best];
+                            }
+                            if (difference < 0 || (difference == 0 && partner < best))
                             {
                                 bestPartners[ingredient] = partner;
                             }
@@ -581,29 +821,14 @@ namespace Yggdrasil.Main
 
                         for (int i = index.ProducedByStarts[monster]; i < index.ProducedByStarts[monster + 1]; i++)
                         {
-                            int first = index.SynthIngredientStarts[index.ProducedBy[i]];
-                            if (index.SynthIngredientStarts[index.ProducedBy[i] + 1] - first == 2)
-                            {
-                                Partner(index.SynthIngredients[first], index.SynthIngredients[first + 1]);
-                                Partner(index.SynthIngredients[first + 1], index.SynthIngredients[first]);
-                            }
-                        }
-
-                        for (int i = index.ProducedByStarts[monster]; i < index.ProducedByStarts[monster + 1]; i++)
-                        {
                             int synthId = index.ProducedBy[i];
                             int firstIngredient = index.SynthIngredientStarts[synthId];
-                            if (index.SynthIngredientStarts[synthId + 1] - firstIngredient == 2
-                                && (Dominated(index.SynthIngredients[firstIngredient], index.SynthIngredients[firstIngredient + 1])
-                                    || Dominated(index.SynthIngredients[firstIngredient + 1], index.SynthIngredients[firstIngredient])))
-                            {
-                                continue;
-                            }
+                            int endIngredient = index.SynthIngredientStarts[synthId + 1];
                             long lower = 1;
                             long fixedCost = 1;
                             int count = 0;
                             bool usable = true;
-                            for (int j = index.SynthIngredientStarts[synthId]; j < index.SynthIngredientStarts[synthId + 1]; j++)
+                            for (int j = firstIngredient; j < endIngredient; j++)
                             {
                                 int ingredient = index.SynthIngredients[j];
                                 int relaxed = relaxedCosts[ingredient];
@@ -623,8 +848,34 @@ namespace Yggdrasil.Main
                                 }
                             }
                             // A Synthesis without reducible ingredients is never cheaper than the node's from-scratch plan, which is always an option.
-                            if (!usable || count == 0 || lower >= MaxActions || (costToBeat != Unobtainable && context + lower >= costToBeat))
+                            if (!usable || count == 0 || lower >= MaxActions)
                             {
+                                continue;
+                            }
+                            if (endIngredient - firstIngredient == 2)
+                            {
+                                if (!partnersKnown)
+                                {
+                                    partnersKnown = true;
+                                    for (int k = index.ProducedByStarts[monster]; k < index.ProducedByStarts[monster + 1]; k++)
+                                    {
+                                        int first = index.SynthIngredientStarts[index.ProducedBy[k]];
+                                        if (index.SynthIngredientStarts[index.ProducedBy[k] + 1] - first == 2)
+                                        {
+                                            Partner(index.SynthIngredients[first], index.SynthIngredients[first + 1]);
+                                            Partner(index.SynthIngredients[first + 1], index.SynthIngredients[first]);
+                                        }
+                                    }
+                                }
+                                if (Dominated(index.SynthIngredients[firstIngredient], index.SynthIngredients[firstIngredient + 1])
+                                    || Dominated(index.SynthIngredients[firstIngredient + 1], index.SynthIngredients[firstIngredient]))
+                                {
+                                    continue;
+                                }
+                            }
+                            if (costToBeat != Unobtainable && context + lower >= costToBeat)
+                            {
+                                costPruned = true;
                                 continue;
                             }
                             ulong key = 0;
@@ -679,7 +930,7 @@ namespace Yggdrasil.Main
                 for (int node = 0; node < nodeCount; node++)
                 {
                     int monster = nodeMonsters[node];
-                    nodeOwned[node] = owned[monster];
+                    nodeOwned[node] = Math.Min(owned[monster], MaxUses);
                     nodeAcquirable[node] = acquireKinds[monster] != NotAcquirable;
                     nodeScratch[node] = !nodeAcquirable[node] && scratchCosts[monster] < MaxActions ? scratchCosts[monster] * Scale : Infinite;
                 }
@@ -720,7 +971,9 @@ namespace Yggdrasil.Main
                 usedIn ??= [];
 
                 prices = new int[nodeCount];
+                excess = new long[nodeCount];
                 finalized = new bool[nodeCount];
+                finalOrder = new int[nodeCount];
                 sources = new int[nodeCount];
                 trialCosts = new int[nodeCount];
                 trialOptions = new int[nodeCount];
@@ -738,6 +991,7 @@ namespace Yggdrasil.Main
             {
                 queue.Clear();
                 Array.Clear(finalized);
+                finalCount = 0;
                 for (int node = 0; node < nodeCount; node++)
                 {
                     int cost = Infinite;
@@ -772,6 +1026,7 @@ namespace Yggdrasil.Main
                         continue;
                     }
                     finalized[node] = true;
+                    finalOrder[finalCount++] = node;
                     for (int i = usedInStarts[node]; i < usedInStarts[node + 1]; i++)
                     {
                         int recipe = usedIn[i];
@@ -821,107 +1076,284 @@ namespace Yggdrasil.Main
             /// Where it is less, the price goes down. Repeat with shrinking steps and keep the best prices seen (subgradient ascent on a concave function).
             /// The choice only affects how fast the search is, never its result.
             /// </summary>
-            public int TunePrices(int costToBeat)
+
+            public int TunePrices(int costToBeat, bool thorough)
             {
-                Array.Clear(prices);
-                int[] bestPrices = new int[nodeCount];
-                long[] needs = new long[nodeCount];
-                int[] order = new int[nodeCount];
-                long best = long.MinValue;
-                long target = costToBeat == Unobtainable ? long.MaxValue : (long)costToBeat * Scale;
-                double stepScale = 1;
-                int sinceImprovement = 0;
-
-                for (int iteration = 0; iteration < MaxTuningIterations; iteration++)
+                if (priceBound == NoSolution)
                 {
-                    long value = 0;
+                    // The prices of an earlier search for the same target are a good place to start from.
                     for (int node = 0; node < nodeCount; node++)
                     {
-                        sources[node] = nodeOwned[node] > 0 ? prices[node] : Infinite;
-                        value -= (long)prices[node] * nodeOwned[node];
+                        prices[node] = nodeOwned[node] > 0 ? monsterPrices[nodeMonsters[node]] : 0;
                     }
-                    Relax(sources, trialCosts, trialOptions);
-                    if (trialCosts[Root] >= Infinite)
+                }
+                long target = costToBeat == Unobtainable ? (long)FarActions * Scale : (long)costToBeat * Scale;
+                long best = ClimbPrices(target, thorough, out bool settled, out int iterations);
+                Tuned = settled;
+                if (best == NoSolution)
+                {
+                    // Not even the relaxed problem has a solution in this graph.
+                    return Unobtainable;
+                }
+                priceBound = best;
+                for (int node = 0; node < nodeCount; node++)
+                {
+                    if (nodeOwned[node] > 0)
                     {
-                        // Not even the relaxed problem has a solution in this graph.
-                        return Unobtainable;
+                        monsterPrices[nodeMonsters[node]] = prices[node];
                     }
-                    value += trialCosts[Root];
-                    if (value > best)
-                    {
-                        best = value;
-                        Array.Copy(prices, bestPrices, nodeCount);
-                        sinceImprovement = 0;
-                    }
-                    else if (++sinceImprovement == TuningPatience)
-                    {
-                        stepScale /= 2;
-                        sinceImprovement = 0;
-                    }
+                }
+                return ToActions(best);
+            }
 
-                    // Count how often the solution uses each node. A node costs more than its ingredients, so descending cost is a valid top down order.
-                    Array.Clear(needs);
+            /// <summary>
+            /// The lower bound that the current prices give, scaled, or NoSolution if no solution is cheap enough to be represented.
+            /// Also fills in, for every owned node, its excess: how often the bound's own solution takes it from the inventory, minus how many the player owns.
+            /// The norm is the sum of the squares of the excesses that matter: a negative excess only matters while there is a price left to lower.
+            /// A norm of 0 means that the bound's own solution is a real plan, and that the bound is its cost: no prices can do better.
+            /// </summary>
+            private long EvaluatePrices(out double norm)
+            {
+                norm = double.PositiveInfinity;
+                long value = 0;
+                for (int node = 0; node < nodeCount; node++)
+                {
+                    sources[node] = nodeOwned[node] > 0 ? prices[node] : Infinite;
+                    value -= (long)prices[node] * nodeOwned[node];
+                }
+                Relax(sources, trialCosts, trialOptions);
+                if (trialCosts[Root] >= Infinite)
+                {
+                    return NoSolution;
+                }
+                value += trialCosts[Root];
+
+                // Count how often the solution uses each node. A node costs more than its ingredients, so it was finalized after them: the reverse of that order is top down.
+                norm = 0;
+                Array.Clear(excess);
+                excess[Root] = 1;
+                for (int i = finalCount - 1; i >= 0; i--)
+                {
+                    int node = finalOrder[i];
+                    int option = trialOptions[node];
+                    long uses = excess[node];
+                    if (option >= 0 && uses > 0)
+                    {
+                        for (int j = recipeIngredientStarts[option]; j < recipeIngredientStarts[option + 1]; j++)
+                        {
+                            excess[recipeIngredients[j]] += uses;
+                        }
+                    }
+                    if (nodeOwned[node] > 0)
+                    {
+                        excess[node] = (option == OptionSource ? uses : 0) - nodeOwned[node];
+                        if (excess[node] > 0 || prices[node] > 0)
+                        {
+                            norm += (double)excess[node] * excess[node];
+                        }
+                    }
+                    else
+                    {
+                        excess[node] = 0;
+                    }
+                }
+                return value;
+            }
+
+            /// <summary>
+            /// Raises the bound of the prices, starting from the current prices, and leaves the best prices that it found. Returns their bound, scaled, or NoSolution if the graph has no solution at all.
+            /// It stops when the bound rules out every plan that costs less than the target, or when it stops making progress. Settled is true if more of the same cannot be expected to help.
+            ///
+            /// The bound is a concave function of the prices, and the excesses are a direction in which it goes up (a subgradient). A step in that direction is sized to reach a level:
+            /// a value that the bound is hoped to have somewhere (a Polyak step). Each direction also keeps a part of the one before it, which stops the steps from going back and forth (Camerini, Fratta and Maffioli).
+            /// The levels are whole numbers of actions, because those are what matters: the cost of a plan is a whole number, and the bound usually has one as its highest value.
+            /// The level is the next whole number above the best bound so far, and further away while the levels are reached quickly.
+            /// A level that the bound cannot reach shows as steps that stop raising the bound. The quick tuning stops there. The thorough tuning waits longer, and then tries shorter steps,
+            /// which get close to the highest value of the bound when that is not a whole number.
+            /// </summary>
+            private long ClimbPrices(long target, bool thorough, out bool settled, out int iterations)
+            {
+                int firstPatience = thorough ? ThoroughPatience : QuickPatience;
+                int ladderPatience = LadderPatience;
+                int ladderSteps = thorough ? LadderSteps : 0;
+                settled = true;
+                iterations = 1;
+                long value = EvaluatePrices(out double norm);
+                if (value == NoSolution)
+                {
+                    // Prices can be so high that no solution is cheap enough to be represented. Without prices that only happens if there is no solution.
+                    Array.Clear(prices);
+                    iterations++;
+                    value = EvaluatePrices(out norm);
+                    if (value == NoSolution)
+                    {
+                        return NoSolution;
+                    }
+                }
+
+                int[] bestPrices = (int[])prices.Clone();
+                long[] bestExcess = (long[])excess.Clone();
+                double[] direction = new double[nodeCount];
+                double bestNorm = norm;
+                long best = value;
+                long delta = Scale;
+                long start = best;
+                long level = Math.Min((((best + LevelTolerance) / Scale) * Scale) + delta, target);
+                double relaxation = 1;
+                double directionNorm = 0;
+                int halvings = 0;
+                int since = 0;
+                int streak = 0;
+                int atLevel = 0;
+                bool doubling = true;
+
+                void Restore()
+                {
+                    Array.Copy(bestPrices, prices, nodeCount);
+                    Array.Copy(bestExcess, excess, nodeCount);
+                    Array.Clear(direction);
+                    directionNorm = 0;
+                    norm = bestNorm;
+                    value = best;
+                }
+
+                // A bound above target - Scale rounds up to the target: it rules out every plan that costs less.
+                while (iterations < MaxTuningIterations && norm > 0 && best <= target - Scale)
+                {
+                    // The direction: the excesses, plus a part of the previous direction if the two point away from each other.
+                    double dot = 0;
                     for (int node = 0; node < nodeCount; node++)
                     {
-                        order[node] = node;
-                    }
-                    Array.Sort(order, (a, b) => trialCosts[a] != trialCosts[b] ? trialCosts[b].CompareTo(trialCosts[a]) : a.CompareTo(b));
-                    needs[Root] = 1;
-                    double norm = 0;
-                    foreach (int node in order)
-                    {
-                        int option = trialOptions[node];
-                        if (option >= 0 && needs[node] > 0)
+                        if (nodeOwned[node] > 0 && (excess[node] > 0 || prices[node] > 0))
                         {
-                            for (int j = recipeIngredientStarts[option]; j < recipeIngredientStarts[option + 1]; j++)
-                            {
-                                needs[recipeIngredients[j]] += needs[node];
-                            }
+                            dot += excess[node] * direction[node];
                         }
+                    }
+                    double keep = directionNorm > 0 && dot < 0 ? -Deflection * dot / directionNorm : 0;
+                    directionNorm = 0;
+                    for (int node = 0; node < nodeCount; node++)
+                    {
                         if (nodeOwned[node] > 0)
                         {
-                            // From here on, needs holds the excess: uses minus owned. A negative excess only matters while there is a price left to lower.
-                            needs[node] = (option == OptionSource ? needs[node] : 0) - nodeOwned[node];
-                            if (needs[node] > 0 || prices[node] > 0)
+                            bool active = excess[node] > 0 || prices[node] > 0;
+                            direction[node] = (active ? excess[node] : 0) + (keep * direction[node]);
+                            if (!active && direction[node] < 0)
                             {
-                                norm += (double)needs[node] * needs[node];
+                                // A price of 0 cannot go down.
+                                direction[node] = 0;
                             }
+                            directionNorm += direction[node] * direction[node];
                         }
                     }
-                    if (norm == 0 || best >= target)
-                    {
-                        // The solution respects the inventory (so the bound is exact), or the bound already rules out every plan in this graph.
-                        break;
-                    }
 
-                    // Polyak step: sized by how far the bound still is from the cost to beat.
-                    double gap = target == long.MaxValue ? Scale : Math.Max(target - value, Scale);
-                    double step = stepScale * gap / norm;
                     bool moved = false;
-                    for (int node = 0; node < nodeCount; node++)
+                    if (directionNorm > 0)
                     {
-                        if (nodeOwned[node] > 0)
+                        double step = relaxation * (level - value) / directionNorm;
+                        for (int node = 0; node < nodeCount; node++)
                         {
-                            int price = (int)Math.Clamp(Math.Round(prices[node] + step * needs[node]), 0, Infinite - 1);
-                            moved |= price != prices[node];
-                            prices[node] = price;
+                            if (nodeOwned[node] > 0)
+                            {
+                                int price = (int)Math.Clamp(Math.Round(prices[node] + (step * direction[node])), 0, Infinite - 1);
+                                moved |= price != prices[node];
+                                prices[node] = price;
+                            }
                         }
                     }
-                    if (!moved)
+
+                    bool improved = false;
+                    bool failed = false;
+                    if (moved)
                     {
-                        break;
+                        iterations++;
+                        atLevel++;
+                        value = EvaluatePrices(out norm);
+                        failed = value == NoSolution;
+                        if (value > best)
+                        {
+                            best = value;
+                            bestNorm = norm;
+                            Array.Copy(prices, bestPrices, nodeCount);
+                            Array.Copy(excess, bestExcess, nodeCount);
+                            improved = true;
+                            since = 0;
+                            if (++streak >= RecoveryStreak && halvings > 0)
+                            {
+                                // Shorter steps were needed for a moment only.
+                                relaxation *= 2;
+                                halvings--;
+                                streak = 0;
+                            }
+                        }
+                        else
+                        {
+                            streak = 0;
+                        }
+                    }
+
+                    // A level counts as reached when the best bound is at it, or close to it with steps that no longer help,
+                    // and a far level already at half the way: nobody needs the exact prices of an in-between level.
+                    bool stalled = !improved && (failed || !moved || ++since >= (halvings > 0 ? ladderPatience : firstPatience));
+                    bool close = level - best <= CloseTolerance;
+                    bool reached = best >= level - LevelTolerance || (stalled && close) || (delta > Scale && best >= start + ((level - start) / 2));
+                    if (reached)
+                    {
+                        if (doubling && atLevel <= 3 && delta < target)
+                        {
+                            delta *= 2;
+                        }
+                        level = Math.Min((((best + (close ? CloseTolerance : LevelTolerance)) / Scale) * Scale) + delta, target);
+                        start = best;
+                        relaxation = 1;
+                        halvings = 0;
+                        since = 0;
+                        streak = 0;
+                        atLevel = 0;
+                        if (stalled)
+                        {
+                            Restore();
+                        }
+                        continue;
+                    }
+                    if (stalled)
+                    {
+                        since = 0;
+                        doubling = false;
+                        if (delta > Scale)
+                        {
+                            // The level was too far away. Try a nearer one.
+                            delta = Math.Max(Scale, delta / 2);
+                            level = Math.Min((((best + LevelTolerance) / Scale) * Scale) + delta, target);
+                            start = best;
+                            relaxation = 1;
+                            halvings = 0;
+                            atLevel = 0;
+                        }
+                        else if (halvings < ladderSteps)
+                        {
+                            relaxation /= 2;
+                            halvings++;
+                        }
+                        else
+                        {
+                            break;
+                        }
+                        Restore();
                     }
                 }
 
                 Array.Copy(bestPrices, prices, nodeCount);
-                return ToActions(best);
+                // Where the quick tuning gave up, the thorough tuning may still get further.
+                settled = thorough || bestNorm == 0 || best > target - Scale;
+                return best;
             }
 
             private static int ToActions(long scaled) => scaled <= 0 ? 0 : (int)((scaled + Scale - 1) / Scale);
 
             /// <summary>
             /// Looks for a good plan that costs less than costToBeat actions, quickly: a depth first search that always tries the most promising option first, and stops at the first plan it completes.
-            /// It gives up after a fixed number of steps. Whatever it finds is only used as the cost to beat, so it does not have to be optimal, or even find anything.
+            /// It gives up after a fixed number of steps, or of updates of the costs (which are what takes the time in a large graph).
+            /// Whatever it finds is only used as the cost to beat, so it does not have to be optimal, or even find anything.
             /// </summary>
             public void Dive(int costToBeat)
             {
@@ -949,15 +1381,17 @@ namespace Yggdrasil.Main
                 // An explicit stack of frames, so that deep plans cannot overflow the call stack.
                 int steps = MaxDiveSteps + (DiveStepsPerNode * nodeCount);
                 int depth = 0;
+                diveRelaxations = 0;
                 bool done = Enter(depth);
-                while (depth >= 0 && !done && steps-- > 0)
+                while (depth >= 0 && !done && steps-- > 0 && diveRelaxations <= MaxDiveRelaxations)
                 {
                     Frame frame = frames[depth];
-                    if (frame.Next < frame.Options.Count && ToActions(frame.Options[frame.Next].Bound) < BestCost)
+                    if (NextOption(frame, out long bound, out int option) && ToActions(bound) < BestCost)
                     {
-                        // Options are sorted, so the first one that cannot beat the cost to beat ends the frame.
-                        frame.Applied = frame.Options[frame.Next++].Option;
-                        frame.Kinds = Apply(frame.Goal, frame.Applied);
+                        // Options come in order, so the first one that cannot beat the cost to beat ends the frame.
+                        frame.Next++;
+                        frame.Applied = option;
+                        frame.Kinds = Apply(frame.Goal, frame.Applied, true);
                         choices.Add(frame.Applied);
                         done = Enter(++depth);
                     }
@@ -988,6 +1422,7 @@ namespace Yggdrasil.Main
                         sources[node] = remaining[node] > 0 ? prices[node] : Infinite;
                     }
                     cached = new int[nodeCount];
+                    diveRelaxations++;
                     Relax(sources, cached, trialOptions);
                     if (costCache.Count >= CostCacheLimit)
                     {
@@ -1016,9 +1451,11 @@ namespace Yggdrasil.Main
 
             /// <summary>
             /// Makes one goal of the node with the given option. Returns what happened to each ingredient, 2 bits per ingredient, for Undo.
+            /// If that takes the last of an owned Monster, tookLast is set, and the costs of all Monsters are brought up to date if refresh is set.
             /// </summary>
-            private int Apply(int node, int option)
+            private int Apply(int node, int option, bool refresh)
             {
+                tookLast = false;
                 goals[node]--;
                 goalTotal--;
                 if (option == OptionScratch)
@@ -1067,7 +1504,8 @@ namespace Yggdrasil.Main
                         }
                     }
                 }
-                if (usedUpChanged)
+                tookLast = usedUpChanged;
+                if (usedUpChanged && refresh)
                 {
                     RefreshCosts();
                 }
@@ -1115,7 +1553,7 @@ namespace Yggdrasil.Main
                     frames.Add(new Frame());
                 }
                 Frame frame = frames[depth];
-                List<(long Bound, long Refund, int Option)> options = frame.Options;
+                List<(long Bound, long Refund, int Option, bool Exact)> options = frame.Options;
                 options.Clear();
                 frame.Next = 0;
 
@@ -1145,14 +1583,16 @@ namespace Yggdrasil.Main
 
                 if (nodeScratch[goal] < Infinite)
                 {
-                    options.Add((spent + goalCost - refund - costs[goal] + nodeScratch[goal], refund, OptionScratch));
+                    options.Add((spent + goalCost - refund - costs[goal] + nodeScratch[goal], refund, OptionScratch, true));
                 }
                 for (int recipe = nodeRecipeStarts[goal]; recipe < nodeRecipeEnds[goal]; recipe++)
                 {
-                    int kinds = Apply(goal, recipe);
+                    // A recipe that takes the last of an owned Monster makes the other goals more expensive, or impossible. Finding out by how much is a lot of work,
+                    // so for now its bound leaves that out, which makes it too low at worst. NextOption works it out for the options that it gets to.
+                    int kinds = Apply(goal, recipe, false);
                     if (impossibleGoals == 0)
                     {
-                        options.Add((spent + goalCost - refund, refund, recipe));
+                        options.Add((spent + goalCost - refund, refund, recipe, !tookLast));
                     }
                     Undo(goal, recipe, kinds);
                     spent = frame.Spent;
@@ -1165,6 +1605,1062 @@ namespace Yggdrasil.Main
                 // then the from-scratch option, then the lowest recipe.
                 options.Sort();
                 return false;
+            }
+
+            private CountSearch? countSearch;
+
+            /// <summary>
+            /// True once the count search has given up for good: its arithmetic could not solve one of its programs. That is no reason to doubt what it found before.
+            /// </summary>
+            public bool CountFailed { get; private set; }
+
+            /// <summary>
+            /// After Branch: a number of actions that every plan that costs less than the cost to beat of the first call is certain to cost at least.
+            /// </summary>
+            public long CountBound { get; private set; }
+
+            /// <summary>
+            /// The next option of a frame of the dive that has not been tried yet, or false if there is none.
+            /// The options are sorted by their bounds, but some of those bounds are still too low (see Enter). If the first option is one of those, its real bound is worked out and it is put back in its place.
+            /// The first option whose bound is the real one is then the one with the lowest real bound of all, because the real bounds of the others are not below their places.
+            /// </summary>
+            private bool NextOption(Frame frame, out long bound, out int option)
+            {
+                List<(long Bound, long Refund, int Option, bool Exact)> options = frame.Options;
+                while (frame.Next < options.Count)
+                {
+                    (long Bound, long Refund, int Option, bool Exact) first = options[frame.Next];
+                    if (first.Exact)
+                    {
+                        bound = first.Bound;
+                        option = first.Option;
+                        return true;
+                    }
+                    int kinds = Apply(frame.Goal, first.Option, true);
+                    bool possible = impossibleGoals == 0;
+                    (long Bound, long Refund, int Option, bool Exact) exact = (spent + goalCost - refund, first.Refund, first.Option, true);
+                    Undo(frame.Goal, first.Option, kinds);
+                    spent = frame.Spent;
+                    refund = frame.Refund;
+                    goalCost = frame.GoalCost;
+                    impossibleGoals = frame.ImpossibleGoals;
+                    costs = frame.Costs;
+                    options.RemoveAt(frame.Next);
+                    if (possible)
+                    {
+                        int at = frame.Next;
+                        while (at < options.Count && options[at].CompareTo(exact) < 0)
+                        {
+                            at++;
+                        }
+                        options.Insert(at, exact);
+                    }
+                }
+                bound = 0;
+                option = OptionNone;
+                return false;
+            }
+
+            /// <summary>
+            /// Looks for a plan that costs less than costToBeat actions with the count search: branch and bound on how often each recipe is used. Returns true if it found one (BestCost and BestPlan are then set).
+            /// It does at most about maxWork steps, and the next call goes on where this one stopped. The cost to beat of a later call may only be lower than what this search itself has found.
+            /// If Complete is true afterwards, the plan it found is the cheapest plan there is, and finding none means there is none.
+            /// </summary>
+            public bool Branch(int costToBeat, long maxWork, int goodEnough)
+            {
+                BestCost = costToBeat;
+                BestPlan = null;
+                Pruned = true;
+                countSearch ??= new CountSearch(this, costToBeat);
+                long before = countSearch.Work;
+                PlanTree? plan = countSearch.Run(goodEnough, maxWork >= long.MaxValue - before ? long.MaxValue : before + maxWork);
+                Work = countSearch.Work - before;
+                Complete = countSearch.Done;
+                CountFailed = countSearch.Failed;
+                CountBound = countSearch.Bound;
+                if (plan != null && plan.Cost < costToBeat)
+                {
+                    BestCost = plan.Cost;
+                    BestPlan = plan;
+                }
+                return BestPlan != null;
+            }
+
+            /// <summary>
+            /// The count search: a branch and bound for the cheapest plan that costs at most a goal.
+            ///
+            /// It works on the numbers of a plan instead of on its shape: how often each recipe is used, and how many of each Monster are taken from the inventory, acquired, or made from scratch.
+            /// Such numbers belong to a plan exactly if, for every Monster, at least as many are supplied as the recipes use (and one more of the target): see CountProgram.BuildPlan for why that is enough.
+            /// That makes the cheapest plan the solution of a linear program whose values have to be whole numbers.
+            ///
+            /// Each step solves the program without that last demand, within the bounds on the values that the branches so far have set. If there is no solution, or if it costs more than the goal,
+            /// nothing within those bounds is of use. If all values are whole numbers, it is a plan. Otherwise one value that is not whole, say 1.5, is branched on:
+            /// the solutions where it is 2 or more are searched, and those where it is 1 or less.
+            /// </summary>
+            private sealed class CountSearch
+            {
+                private readonly CountProgram program;
+                private readonly List<(int Column, long Low, long High, long Split, bool UpFirst, bool Second)> stack = [];
+                private readonly long[] counts;
+                private long goal;
+                private bool rootSolved;
+
+                public CountSearch(ReducedSearch graph, int costToBeat)
+                {
+                    // Where no plan is known, any plan will do, and no plan has more than MaxActions actions.
+                    goal = costToBeat >= MaxActions ? MaxActions - 1 : costToBeat - 1;
+                    program = new CountProgram(graph, goal);
+                    counts = new long[program.Structural];
+                }
+
+                public long Work => program.Work;
+
+                /// <summary>
+                /// True once the search has considered everything: the last plan that Run returned is the cheapest there is, and if it never returned one, there is none that costs at most the goal.
+                /// </summary>
+                public bool Done { get; private set; }
+
+                public bool Failed { get; private set; }
+
+                /// <summary>
+                /// Every plan that costs at most the goal that the search started with is certain to cost at least this.
+                /// </summary>
+                public long Bound { get; private set; }
+
+                /// <summary>
+                /// Goes on with the search until it finds a plan that is cheaper than every plan so far, which it returns, or until it is done, has failed, or has done maxWork steps in total: then it returns null.
+                /// A plan that costs at most goodEnough is known to be the cheapest there is.
+                /// </summary>
+                public PlanTree? Run(int goodEnough, long maxWork)
+                {
+                    // Every call does at least one step, so that a caller that keeps calling always gets there.
+                    bool first = true;
+                    while (!Done && !Failed && (first || program.Work < maxWork))
+                    {
+                        first = false;
+                        int outcome = program.Optimize(maxWork);
+                        if (outcome == CountProgram.Paused)
+                        {
+                            break;
+                        }
+                        bool none = outcome == CountProgram.NoSolution && program.Infeasible();
+                        if (outcome != CountProgram.Solved && !none)
+                        {
+                            Failed = true;
+                            break;
+                        }
+                        if (!rootSolved)
+                        {
+                            // At the top, the bound holds for every plan that costs at most the goal.
+                            rootSolved = true;
+                            Bound = none ? goal + 1 : program.Bound();
+                            if (!none && Bound <= goal && program.Tighten(goal))
+                            {
+                                // The bound has ruled out some values. The program is solved again without them.
+                                continue;
+                            }
+                        }
+                        goodEnough = (int)Math.Min(Math.Max(goodEnough, Bound), MaxActions);
+
+                        int column = -1;
+                        long split = 0;
+                        bool upFirst = true;
+                        PlanTree? found = null;
+                        if (!none)
+                        {
+                            if (program.Objective() > goal + 1e-6 && program.Bound() > goal)
+                            {
+                            }
+                            else
+                            {
+                                column = program.Fractional(out split, out upFirst);
+                                if (column < 0)
+                                {
+                                    upFirst = true;
+                                    long cost = program.Check(counts);
+                                    if (cost >= 0 && cost <= goal)
+                                    {
+                                        PlanTree? plan = program.BuildPlan(counts);
+                                        if (plan != null && plan.Cost <= goal)
+                                        {
+                                            found = plan;
+                                        }
+                                    }
+                                    if (found == null)
+                                    {
+                                        // A whole solution that is not a plan that helps, and that the bound could not rule out either. That takes rounding errors. Branching on any value still gets there.
+                                        column = program.Unfixed(counts, out split);
+                                    }
+                                }
+                            }
+                        }
+
+                        if (found != null)
+                        {
+                            // From here on only cheaper plans count. The solution that was just found is not one of them, so the next step rules it out.
+                            goal = found.Cost - 1;
+                            Done = found.Cost <= goodEnough;
+                            return found;
+                        }
+                        if (column >= 0)
+                        {
+                            stack.Add((column, program.Low(column), program.High(column), split, upFirst, false));
+                            if (upFirst)
+                            {
+                                program.SetBounds(column, split + 1, program.High(column));
+                            }
+                            else
+                            {
+                                program.SetBounds(column, program.Low(column), split);
+                            }
+                            continue;
+                        }
+                        while (stack.Count > 0 && stack[^1].Second)
+                        {
+                            program.SetBounds(stack[^1].Column, stack[^1].Low, stack[^1].High);
+                            stack.RemoveAt(stack.Count - 1);
+                        }
+                        if (stack.Count == 0)
+                        {
+                            Done = true;
+                            break;
+                        }
+                        (int Column, long Low, long High, long Split, bool UpFirst, bool Second) top = stack[^1];
+                        stack[^1] = (top.Column, top.Low, top.High, top.Split, top.UpFirst, true);
+                        if (top.UpFirst)
+                        {
+                            program.SetBounds(top.Column, top.Low, top.Split);
+                        }
+                        else
+                        {
+                            program.SetBounds(top.Column, top.Split + 1, top.High);
+                        }
+                    }
+                    return null;
+                }
+            }
+
+            /// <summary>
+            /// The linear program of Branch, and a dual simplex method for it.
+            /// One row per node: what is supplied of it (taken from the inventory, acquired, made from scratch, or made with a recipe) is at least what the recipes use of it, plus 1 for the target.
+            /// One column per recipe and per way to supply a node, with how often it is used as its value.
+            /// </summary>
+            private sealed class CountProgram
+            {
+                private const double PivotTolerance = 1e-9;
+                private const double FeasibilityTolerance = 1e-7;
+                private const double WholeTolerance = 1e-6;
+                public const int Solved = 0;
+                public const int NoSolution = 1;
+                public const int GaveUp = 2;
+                public const int Paused = 3;
+                private const int CertificateShift = 48;
+                private const int FactorInterval = 100;
+                private const int FactorSteps = 32;
+
+                private readonly ReducedSearch graph;
+                private readonly int columns;
+                private readonly int[] entryStarts;
+                private readonly int[] entryRows;
+                private readonly int[] entryCoefficients;
+                private readonly long[] costs;
+                private readonly long[] low;
+                private readonly long[] high;
+                private readonly int[] priorities;
+                private readonly int[] inventoryColumns;
+                private readonly int[] acquireColumns;
+                private readonly int[] scratchColumns;
+
+                // The inverse of the basis matrix, row by row. See Optimize.
+                private readonly double[] inverse;
+                private readonly double[] reduced;
+                private readonly double[] lower;
+                private readonly double[] upper;
+                private readonly double[] values;
+                private readonly double[] basic;
+                private readonly int[] basis;
+                private readonly int[] rowOf;
+                private readonly bool[] atUpper;
+                private readonly double[] pivotRow;
+                private readonly double[] enteringColumn;
+                private readonly double[] rightSide;
+                private readonly Int128[] duals;
+                private double[]? factorMatrix;
+                private int sinceFactor;
+                private int stuckRow;
+                private bool stuckBelow;
+                private Int128 exactBound;
+                private bool boundKnown;
+
+                public int Rows { get; }
+                public int Structural { get; }
+                public long Pivots { get; private set; }
+                public long Work { get; private set; }
+
+                /// <summary>
+                /// The work of one step of Optimize, in the unit that the label search counts its work in. Both come to roughly ten nanoseconds per unit.
+                /// </summary>
+                private long StepWork => 1 + ((((long)Rows * Rows) + entryRows.Length) / 64);
+
+                public CountProgram(ReducedSearch graph, long goal)
+                {
+                    this.graph = graph;
+                    int nodeCount = graph.nodeCount;
+                    int recipeCount = graph.recipeResults.Length;
+                    Rows = nodeCount;
+                    List<int> starts = [];
+                    List<int> rows = [];
+                    List<int> coefficients = [];
+                    List<long> costList = [];
+                    List<long> highList = [];
+                    List<int> priorityList = [];
+
+                    for (int recipe = 0; recipe < recipeCount; recipe++)
+                    {
+                        starts.Add(rows.Count);
+                        rows.Add(graph.recipeResults[recipe]);
+                        coefficients.Add(1);
+                        int first = rows.Count;
+                        for (int i = graph.recipeIngredientStarts[recipe]; i < graph.recipeIngredientStarts[recipe + 1]; i++)
+                        {
+                            int ingredient = graph.recipeIngredients[i];
+                            int at = rows.IndexOf(ingredient, first);
+                            if (at < 0)
+                            {
+                                rows.Add(ingredient);
+                                coefficients.Add(-1);
+                            }
+                            else
+                            {
+                                coefficients[at]--;
+                            }
+                        }
+                        long cost = graph.recipeCosts[recipe] / Scale;
+                        costList.Add(cost);
+                        highList.Add(goal / cost);
+                        priorityList.Add(graph.recipeResults[recipe]);
+                    }
+
+                    inventoryColumns = new int[nodeCount];
+                    acquireColumns = new int[nodeCount];
+                    scratchColumns = new int[nodeCount];
+                    void Supply(int node, long cost, long limit, int priority)
+                    {
+                        starts.Add(rows.Count);
+                        rows.Add(node);
+                        coefficients.Add(1);
+                        costList.Add(cost);
+                        highList.Add(limit);
+                        priorityList.Add(priority);
+                    }
+                    for (int node = 0; node < nodeCount; node++)
+                    {
+                        inventoryColumns[node] = -1;
+                        acquireColumns[node] = -1;
+                        scratchColumns[node] = -1;
+                        if (graph.nodeOwned[node] > 0)
+                        {
+                            inventoryColumns[node] = costList.Count;
+                            Supply(node, 0, graph.nodeOwned[node], nodeCount + node);
+                        }
+                        if (graph.nodeAcquirable[node])
+                        {
+                            acquireColumns[node] = costList.Count;
+                            Supply(node, 1, goal, nodeCount + node);
+                        }
+                        else if (graph.nodeScratch[node] < Infinite)
+                        {
+                            scratchColumns[node] = costList.Count;
+                            long cost = graph.nodeScratch[node] / Scale;
+                            Supply(node, cost, goal / cost, nodeCount + node);
+                        }
+                    }
+                    starts.Add(rows.Count);
+
+                    Structural = costList.Count;
+                    columns = Structural + Rows;
+                    entryStarts = starts.ToArray();
+                    entryRows = rows.ToArray();
+                    entryCoefficients = coefficients.ToArray();
+                    costs = costList.ToArray();
+                    high = highList.ToArray();
+                    low = new long[Structural];
+                    priorities = priorityList.ToArray();
+
+                    inverse = new double[Rows * Rows];
+                    reduced = new double[columns];
+                    lower = new double[columns];
+                    upper = new double[columns];
+                    values = new double[columns];
+                    basic = new double[Rows];
+                    basis = new int[Rows];
+                    rowOf = new int[columns];
+                    atUpper = new bool[columns];
+                    pivotRow = new double[columns];
+                    enteringColumn = new double[Rows];
+                    rightSide = new double[Rows];
+                    duals = new Int128[Rows];
+                    for (int column = 0; column < Structural; column++)
+                    {
+                        reduced[column] = costs[column];
+                        upper[column] = high[column];
+                        rowOf[column] = -1;
+                    }
+                    // The first basis: every row's slack, which is how much more of the node is supplied than is used. Its column is minus a unit vector, and so is its inverse.
+                    for (int row = 0; row < Rows; row++)
+                    {
+                        int slack = Structural + row;
+                        inverse[(row * Rows) + row] = -1;
+                        upper[slack] = double.PositiveInfinity;
+                        basis[row] = slack;
+                        rowOf[slack] = row;
+                    }
+                }
+
+                public long Low(int column) => low[column];
+
+                public long High(int column) => high[column];
+
+                public double Value(int column) => rowOf[column] >= 0 ? basic[rowOf[column]] : values[column];
+
+                public void SetBounds(int column, long newLow, long newHigh)
+                {
+                    low[column] = newLow;
+                    high[column] = newHigh;
+                    lower[column] = newLow;
+                    upper[column] = newHigh;
+                    if (rowOf[column] < 0)
+                    {
+                        // A column outside the basis sits at the bound that its reduced cost asks for, which is what keeps the basis dual feasible.
+                        // It may have changed sign while the column had no room to move, and so was left out of the steps.
+                        if (reduced[column] != 0)
+                        {
+                            atUpper[column] = reduced[column] < 0;
+                        }
+                        values[column] = atUpper[column] ? newHigh : newLow;
+                    }
+                }
+
+                public double Objective()
+                {
+                    double total = 0;
+                    for (int column = 0; column < Structural; column++)
+                    {
+                        total += costs[column] * Value(column);
+                    }
+                    return total;
+                }
+
+                /// <summary>
+                /// Recomputes the values of the basic columns from the values of the others.
+                /// </summary>
+                private void Refresh()
+                {
+                    Work += StepWork;
+                    Array.Clear(rightSide);
+                    rightSide[Root] = 1;
+                    for (int column = 0; column < Structural; column++)
+                    {
+                        double value = values[column];
+                        if (rowOf[column] < 0 && value != 0)
+                        {
+                            for (int entry = entryStarts[column]; entry < entryStarts[column + 1]; entry++)
+                            {
+                                rightSide[entryRows[entry]] -= entryCoefficients[entry] * value;
+                            }
+                        }
+                    }
+                    for (int row = 0; row < Rows; row++)
+                    {
+                        double sum = 0;
+                        int start = row * Rows;
+                        for (int i = 0; i < Rows; i++)
+                        {
+                            sum += inverse[start + i] * rightSide[i];
+                        }
+                        basic[row] = sum;
+                    }
+                }
+
+                /// <summary>
+                /// Recomputes the inverse of the basis matrix and the reduced costs from scratch, which removes the rounding errors that the updates have built up. Returns false if the matrix cannot be inverted.
+                /// </summary>
+                private bool Factor()
+                {
+                    int size = Rows;
+                    double[] matrix = factorMatrix ??= new double[size * size];
+                    Array.Clear(matrix);
+                    // In theory this is far more work than a step. In practice most of the matrix is zero, and it takes about as long as this many steps.
+                    Work += FactorSteps * StepWork;
+                    for (int position = 0; position < size; position++)
+                    {
+                        int column = basis[position];
+                        if (column >= Structural)
+                        {
+                            matrix[((column - Structural) * size) + position] = -1;
+                        }
+                        else
+                        {
+                            for (int entry = entryStarts[column]; entry < entryStarts[column + 1]; entry++)
+                            {
+                                matrix[(entryRows[entry] * size) + position] = entryCoefficients[entry];
+                            }
+                        }
+                    }
+                    // Gauss-Jordan elimination with row exchanges, on the matrix and an identity matrix side by side.
+                    Array.Clear(inverse);
+                    for (int i = 0; i < size; i++)
+                    {
+                        inverse[(i * size) + i] = 1;
+                    }
+                    for (int step = 0; step < size; step++)
+                    {
+                        int best = step;
+                        for (int row = step + 1; row < size; row++)
+                        {
+                            if (Math.Abs(matrix[(row * size) + step]) > Math.Abs(matrix[(best * size) + step]))
+                            {
+                                best = row;
+                            }
+                        }
+                        double pivot = matrix[(best * size) + step];
+                        if (Math.Abs(pivot) < PivotTolerance)
+                        {
+                            return false;
+                        }
+                        if (best != step)
+                        {
+                            for (int i = 0; i < size; i++)
+                            {
+                                (matrix[(best * size) + i], matrix[(step * size) + i]) = (matrix[(step * size) + i], matrix[(best * size) + i]);
+                                (inverse[(best * size) + i], inverse[(step * size) + i]) = (inverse[(step * size) + i], inverse[(best * size) + i]);
+                            }
+                        }
+                        for (int i = 0; i < size; i++)
+                        {
+                            matrix[(step * size) + i] /= pivot;
+                            inverse[(step * size) + i] /= pivot;
+                        }
+                        for (int row = 0; row < size; row++)
+                        {
+                            double factor = matrix[(row * size) + step];
+                            if (row == step || factor == 0)
+                            {
+                                continue;
+                            }
+                            for (int i = 0; i < size; i++)
+                            {
+                                matrix[(row * size) + i] -= factor * matrix[(step * size) + i];
+                                inverse[(row * size) + i] -= factor * inverse[(step * size) + i];
+                            }
+                        }
+                    }
+
+                    // The prices of the rows that the basis implies, and from them the reduced cost of every column: its cost minus what the rows charge for it.
+                    double[] prices = new double[size];
+                    for (int position = 0; position < size; position++)
+                    {
+                        int column = basis[position];
+                        double cost = column < Structural ? costs[column] : 0;
+                        if (cost != 0)
+                        {
+                            for (int i = 0; i < size; i++)
+                            {
+                                prices[i] += cost * inverse[(position * size) + i];
+                            }
+                        }
+                    }
+                    for (int column = 0; column < columns; column++)
+                    {
+                        if (rowOf[column] >= 0)
+                        {
+                            reduced[column] = 0;
+                        }
+                        else if (column >= Structural)
+                        {
+                            reduced[column] = prices[column - Structural];
+                        }
+                        else
+                        {
+                            double charge = 0;
+                            for (int entry = entryStarts[column]; entry < entryStarts[column + 1]; entry++)
+                            {
+                                charge += prices[entryRows[entry]] * entryCoefficients[entry];
+                            }
+                            reduced[column] = costs[column] - charge;
+                        }
+                    }
+                    sinceFactor = 0;
+                    return true;
+                }
+
+                /// <summary>
+                /// Solves the program for the current bounds, starting from the solution for the bounds before. Returns Solved, NoSolution (which Infeasible then has to confirm), GaveUp,
+                /// or Paused if it reached maxWork steps first: the next call then goes on from there.
+                ///
+                /// This is the dual simplex method. A solution is described by a basis: one column per row, whose values follow from the values of all other columns, which each sit at one of their bounds.
+                /// The method keeps a basis that is "dual feasible": no change to a single non-basic value can lower the cost. That stays true when bounds change, which is what branching does.
+                /// What may be wrong is that a basic value is outside its bounds. Each step puts the worst one on its bound, and makes the column basic instead that keeps the basis dual feasible.
+                /// When no value is out of bounds, the solution is the cheapest one. Only the inverse of the basis matrix is kept, and updated at every step.
+                /// </summary>
+                public int Optimize(long maxWork)
+                {
+                    Refresh();
+                    long limit = Pivots + (50L * (Rows + columns));
+                    bool moved = false;
+                    while (true)
+                    {
+                        int row = -1;
+                        bool below = false;
+                        double worst = FeasibilityTolerance;
+                        double bestScore = 0;
+                        for (int i = 0; i < Rows; i++)
+                        {
+                            if (!double.IsFinite(basic[i]))
+                            {
+                                // The arithmetic has broken down. No solution that it reports from here on would be one.
+                                return GaveUp;
+                            }
+                            int variable = basis[i];
+                            double under = lower[variable] - basic[i];
+                            double over = basic[i] - upper[variable];
+                            double violation = Math.Max(under, over);
+                            if (violation <= FeasibilityTolerance)
+                            {
+                                continue;
+                            }
+                            // The steepest edge: how far the value is out of bounds, measured in the length of the step that would put it right.
+                            double norm = 0;
+                            int rowStart = i * Rows;
+                            for (int k = 0; k < Rows; k++)
+                            {
+                                double entry = inverse[rowStart + k];
+                                norm += entry * entry;
+                            }
+                            double score = violation * violation / Math.Max(norm, 1e-12);
+                            if (score > bestScore)
+                            {
+                                bestScore = score;
+                                worst = violation;
+                                row = i;
+                                below = under > over;
+                            }
+                        }
+                        if (row < 0)
+                        {
+                            return Solved;
+                        }
+                        if (Pivots >= limit)
+                        {
+                            return GaveUp;
+                        }
+                        if (moved && Work >= maxWork)
+                        {
+                            return Paused;
+                        }
+                        moved = true;
+
+                        // The row of the basic column, in terms of the non-basic columns: by how much its value goes down when theirs go up.
+                        int start = row * Rows;
+                        int entering = -1;
+                        double bestRatio = double.PositiveInfinity;
+                        double bestSize = 0;
+                        for (int column = 0; column < columns; column++)
+                        {
+                            if (rowOf[column] >= 0)
+                            {
+                                continue;
+                            }
+                            double entry = 0;
+                            if (column >= Structural)
+                            {
+                                entry = -inverse[start + column - Structural];
+                            }
+                            else
+                            {
+                                for (int e = entryStarts[column]; e < entryStarts[column + 1]; e++)
+                                {
+                                    entry += inverse[start + entryRows[e]] * entryCoefficients[e];
+                                }
+                            }
+                            pivotRow[column] = entry;
+                            if (entry == 0 || lower[column] == upper[column])
+                            {
+                                continue;
+                            }
+                            if (below == atUpper[column] ? entry <= PivotTolerance : entry >= -PivotTolerance)
+                            {
+                                continue;
+                            }
+                            double size = Math.Abs(entry);
+                            double ratio = Math.Abs(reduced[column]) / size;
+                            if (ratio < bestRatio - 1e-13 || (ratio <= bestRatio + 1e-13 && size > bestSize))
+                            {
+                                bestRatio = Math.Min(ratio, bestRatio);
+                                bestSize = size;
+                                entering = column;
+                            }
+                        }
+                        if (entering < 0)
+                        {
+                            // The value cannot be brought within its bounds by any change to the other columns: there is no solution within the current bounds.
+                            stuckRow = row;
+                            stuckBelow = below;
+                            return NoSolution;
+                        }
+
+                        // The entering column in terms of the basis.
+                        if (entering >= Structural)
+                        {
+                            int unit = entering - Structural;
+                            for (int i = 0; i < Rows; i++)
+                            {
+                                enteringColumn[i] = -inverse[(i * Rows) + unit];
+                            }
+                        }
+                        else
+                        {
+                            for (int i = 0; i < Rows; i++)
+                            {
+                                double sum = 0;
+                                for (int e = entryStarts[entering]; e < entryStarts[entering + 1]; e++)
+                                {
+                                    sum += inverse[(i * Rows) + entryRows[e]] * entryCoefficients[e];
+                                }
+                                enteringColumn[i] = sum;
+                            }
+                        }
+                        double pivot = enteringColumn[row];
+                        if (Math.Abs(pivot) < PivotTolerance || Math.Abs(pivot - pivotRow[entering]) > 1e-6 * Math.Max(1, Math.Abs(pivot)))
+                        {
+                            // The two ways to compute the pivot disagree: the inverse has become inaccurate.
+                            if (sinceFactor == 0 || !Factor())
+                            {
+                                return GaveUp;
+                            }
+                            Refresh();
+                            continue;
+                        }
+
+                        int leaving = basis[row];
+                        double bound = below ? lower[leaving] : upper[leaving];
+                        double change = (basic[row] - bound) / pivot;
+                        for (int i = 0; i < Rows; i++)
+                        {
+                            if (i != row && enteringColumn[i] != 0)
+                            {
+                                basic[i] -= enteringColumn[i] * change;
+                            }
+                        }
+                        basic[row] = values[entering] + change;
+
+                        double step = reduced[entering] / pivot;
+                        if (step != 0)
+                        {
+                            for (int column = 0; column < columns; column++)
+                            {
+                                if (rowOf[column] < 0 && pivotRow[column] != 0)
+                                {
+                                    reduced[column] -= step * pivotRow[column];
+                                }
+                            }
+                        }
+                        reduced[leaving] = -step;
+                        reduced[entering] = 0;
+
+                        for (int i = 0; i < Rows; i++)
+                        {
+                            inverse[start + i] /= pivot;
+                        }
+                        for (int other = 0; other < Rows; other++)
+                        {
+                            double factor = enteringColumn[other];
+                            if (other == row || factor == 0)
+                            {
+                                continue;
+                            }
+                            int otherStart = other * Rows;
+                            for (int i = 0; i < Rows; i++)
+                            {
+                                inverse[otherStart + i] -= factor * inverse[start + i];
+                            }
+                        }
+
+                        values[leaving] = bound;
+                        atUpper[leaving] = !below;
+                        rowOf[leaving] = -1;
+                        basis[row] = entering;
+                        rowOf[entering] = row;
+                        values[entering] = 0;
+                        atUpper[entering] = false;
+                        Pivots++;
+                        Work += StepWork;
+                        if (++sinceFactor >= FactorInterval)
+                        {
+                            if (!Factor())
+                            {
+                                return GaveUp;
+                            }
+                            Refresh();
+                        }
+                    }
+                }
+
+                /// <summary>
+                /// After Optimize found no solution: true if it is certain that there is none within the current bounds. Like Bound, this is computed with whole numbers only.
+                /// For any prices y >= 0 of the rows, a solution needs the most that the columns can earn at those prices to be at least the price of the target's row.
+                /// The row at which Optimize got stuck supplies prices for which that is not so.
+                /// </summary>
+                public bool Infeasible()
+                {
+                    Work += 1 + (entryRows.Length / 16);
+                    int start = stuckRow * Rows;
+                    for (int row = 0; row < Rows; row++)
+                    {
+                        double price = stuckBelow ? -inverse[start + row] : inverse[start + row];
+                        if (!(price < 1e9))
+                        {
+                            return false;
+                        }
+                        duals[row] = price > 0 ? (Int128)Math.Round(price * (1L << CertificateShift)) : 0;
+                    }
+                    Int128 most = 0;
+                    for (int column = 0; column < Structural; column++)
+                    {
+                        Int128 earned = 0;
+                        for (int entry = entryStarts[column]; entry < entryStarts[column + 1]; entry++)
+                        {
+                            earned += entryCoefficients[entry] * duals[entryRows[entry]];
+                        }
+                        most += earned * (earned >= 0 ? high[column] : low[column]);
+                    }
+                    return most < duals[Root];
+                }
+
+                /// <summary>
+                /// A number that every whole solution within the current bounds is certain to cost at least. Computed with whole numbers only, so that rounding errors in the solution cannot make it wrong:
+                /// for any prices y >= 0 of the rows, cost >= y[target] + the sum over the columns of (cost - what the rows charge for the column) * value, and each term is at least its value at one of the column's bounds.
+                /// The solution only supplies the prices. Bad prices make for a bound that is too low, never for one that is too high.
+                /// </summary>
+                public long Bound()
+                {
+                    Work += 1 + (entryRows.Length / 16);
+                    boundKnown = false;
+                    for (int row = 0; row < Rows; row++)
+                    {
+                        double dual = reduced[Structural + row];
+                        if (!(dual < 1e9))
+                        {
+                            return 0;
+                        }
+                        duals[row] = dual > 0 ? (Int128)Math.Round(dual * (1L << CertificateShift)) : 0;
+                    }
+                    Int128 bound = duals[Root];
+                    for (int column = 0; column < Structural; column++)
+                    {
+                        Int128 slack = (Int128)costs[column] << CertificateShift;
+                        for (int entry = entryStarts[column]; entry < entryStarts[column + 1]; entry++)
+                        {
+                            slack -= entryCoefficients[entry] * duals[entryRows[entry]];
+                        }
+                        bound += slack * (slack >= 0 ? low[column] : high[column]);
+                    }
+                    exactBound = bound;
+                    boundKnown = true;
+                    if (bound <= 0)
+                    {
+                        return 0;
+                    }
+                    Int128 one = (Int128)1 << CertificateShift;
+                    Int128 whole = (bound + one - 1) >> CertificateShift;
+                    return whole > long.MaxValue / 2 ? long.MaxValue / 2 : (long)whole;
+                }
+
+                /// <summary>
+                /// Right after Bound: narrows the bounds of the columns to the values that a solution of at most goal can have, and returns true if that changed any.
+                /// A column whose cost is more than what the rows charge for it adds the difference to the bound for every unit above its lower bound, so it only has room for as many units as the bound is below the goal.
+                /// The same holds for a column that costs less than what the rows charge for it, for every unit below its upper bound.
+                /// </summary>
+                public bool Tighten(long goal)
+                {
+                    Work += 1 + (entryRows.Length / 16);
+                    Int128 room = ((Int128)goal << CertificateShift) - exactBound;
+                    if (!boundKnown || room < 0)
+                    {
+                        return false;
+                    }
+                    bool changed = false;
+                    for (int column = 0; column < Structural; column++)
+                    {
+                        Int128 slack = (Int128)costs[column] << CertificateShift;
+                        for (int entry = entryStarts[column]; entry < entryStarts[column + 1]; entry++)
+                        {
+                            slack -= entryCoefficients[entry] * duals[entryRows[entry]];
+                        }
+                        if (slack == 0 || low[column] == high[column])
+                        {
+                            continue;
+                        }
+                        Int128 units = room / (slack > 0 ? slack : -slack);
+                        if (units >= high[column] - low[column])
+                        {
+                            continue;
+                        }
+                        changed = true;
+                        if (slack > 0)
+                        {
+                            SetBounds(column, low[column], low[column] + (long)units);
+                        }
+                        else
+                        {
+                            SetBounds(column, high[column] - (long)units, high[column]);
+                        }
+                    }
+                    return changed;
+                }
+
+                /// <summary>
+                /// The column to branch on, or -1 if all values are whole numbers. Split is the whole number below its value, and up says which side to search first.
+                /// </summary>
+                public int Fractional(out long split, out bool up)
+                {
+                    int best = -1;
+                    double bestDistance = 0;
+                    for (int column = 0; column < Structural; column++)
+                    {
+                        double value = Value(column);
+                        double distance = Math.Abs(value - Math.Round(value));
+                        if (distance <= WholeTolerance)
+                        {
+                            continue;
+                        }
+                        // The column nearest to the target, and on ties the value closest to a whole number.
+                        if (best < 0 || priorities[column] < priorities[best] || (priorities[column] == priorities[best] && distance < bestDistance))
+                        {
+                            best = column;
+                            bestDistance = distance;
+                        }
+                    }
+                    split = 0;
+                    up = true;
+                    if (best >= 0)
+                    {
+                        double value = Value(best);
+                        split = Math.Clamp((long)Math.Floor(value), low[best], Math.Max(low[best], high[best] - 1));
+                        up = value - Math.Floor(value) >= 0.5;
+                    }
+                    return best;
+                }
+
+                /// <summary>
+                /// Rounds the solution to whole numbers, and returns its cost if that is a real solution, or -1 if it is not.
+                /// </summary>
+                public long Check(long[] counts)
+                {
+                    long[] sums = new long[Rows];
+                    long cost = 0;
+                    for (int column = 0; column < Structural; column++)
+                    {
+                        long count = Math.Clamp((long)Math.Round(Math.Clamp(Value(column), -1.0, 1e12)), low[column], high[column]);
+                        counts[column] = count;
+                        cost += costs[column] * count;
+                        for (int entry = entryStarts[column]; entry < entryStarts[column + 1]; entry++)
+                        {
+                            sums[entryRows[entry]] += entryCoefficients[entry] * count;
+                        }
+                    }
+                    for (int row = 0; row < Rows; row++)
+                    {
+                        if (sums[row] < (row == Root ? 1 : 0))
+                        {
+                            return -1;
+                        }
+                    }
+                    return cost;
+                }
+
+                /// <summary>
+                /// A column that the bounds have not pinned to one value yet, to branch on when the solution is whole but could not be accepted or ruled out, or -1 if there is none.
+                /// </summary>
+                public int Unfixed(long[] counts, out long split)
+                {
+                    int best = -1;
+                    for (int column = 0; column < Structural; column++)
+                    {
+                        if (low[column] < high[column] && (best < 0 || priorities[column] < priorities[best]))
+                        {
+                            best = column;
+                        }
+                    }
+                    split = best < 0 ? 0 : counts[best] < high[best] ? counts[best] : counts[best] - 1;
+                    return best;
+                }
+
+                /// <summary>
+                /// Turns whole numbers of uses into a plan: from the target down, every Monster that is needed takes one of the uses that supply it.
+                /// The rows guarantee that there is always one left to take.
+                /// </summary>
+                public PlanTree? BuildPlan(long[] counts)
+                {
+                    PlanTree plan = new(graph.gameData, graph.level);
+                    SolverIndex index = graph.index;
+                    long[] left = (long[])counts.Clone();
+                    Stack<(int Node, int PlanNode)> open = new();
+                    open.Push((Root, plan.Add(graph.nodeMonsters[Root], PlanTree.NoParent)));
+                    while (open.Count > 0)
+                    {
+                        (int node, int planNode) = open.Pop();
+                        if (inventoryColumns[node] >= 0 && left[inventoryColumns[node]] > 0)
+                        {
+                            left[inventoryColumns[node]]--;
+                            plan.TakeFromInventory(planNode);
+                            continue;
+                        }
+                        int recipe = -1;
+                        for (int candidate = graph.nodeRecipeStarts[node]; candidate < graph.nodeRecipeEnds[node]; candidate++)
+                        {
+                            if (left[candidate] > 0)
+                            {
+                                recipe = candidate;
+                                break;
+                            }
+                        }
+                        if (recipe < 0)
+                        {
+                            if (acquireColumns[node] >= 0 && left[acquireColumns[node]] > 0)
+                            {
+                                left[acquireColumns[node]]--;
+                                plan.Acquire(planNode);
+                                continue;
+                            }
+                            if (scratchColumns[node] >= 0 && left[scratchColumns[node]] > 0)
+                            {
+                                left[scratchColumns[node]]--;
+                                plan.ExpandFromScratch(planNode);
+                                continue;
+                            }
+                            return null;
+                        }
+                        left[recipe]--;
+                        int synthId = graph.recipeSynths[recipe];
+                        plan.Synthesize(planNode, synthId);
+                        int next = graph.recipeIngredientStarts[recipe];
+                        for (int i = index.SynthIngredientStarts[synthId]; i < index.SynthIngredientStarts[synthId + 1]; i++)
+                        {
+                            int monster = index.SynthIngredients[i];
+                            int child = plan.Add(monster, planNode);
+                            if (graph.relaxedCosts[monster] >= graph.scratchCosts[monster])
+                            {
+                                plan.ExpandFromScratch(child);
+                            }
+                            else
+                            {
+                                open.Push((graph.recipeIngredients[next++], child));
+                            }
+                        }
+                    }
+                    return plan;
+                }
             }
 
             /// <summary>
@@ -1237,52 +2733,58 @@ namespace Yggdrasil.Main
             /// Only some owned Monsters are "tracked": the ones that plans want more of than the player owns. The others are treated as unlimited.
             /// If the cheapest plan found that way uses too many of an untracked Monster, that Monster becomes tracked and the search runs again.
             /// Once the cheapest plan respects the whole inventory, it is optimal, because limiting more Monsters could only have made plans more expensive.
+            ///
+            /// A search whose labels would need more than maxBits bits is not done: the more Monsters are tracked, the slower the label search gets. LabelBits tells the caller how many bits it was.
             /// </summary>
-            public bool Improve(int costToBeat, int labelsPerNode, long maxWork)
+            public bool Improve(int costToBeat, int labelsPerNode, long maxWork, int goodEnough, int maxBits)
             {
-                if (tracked == null)
+                bool carry = tracked == null;
+                tracked ??= new bool[nodeCount];
+                for (int node = 0; node < nodeCount; node++)
                 {
-                    tracked = new bool[nodeCount];
-                    for (int node = 0; node < nodeCount; node++)
-                    {
-                        tracked[node] = nodeOwned[node] > 0 && prices[node] > 0;
-                    }
+                    // A Monster with a price is one that plans want more of than the player owns. The prices may have changed since the last search.
+                    tracked[node] |= nodeOwned[node] > 0 && (prices[node] > 0 || (carry && trackedMonsters[nodeMonsters[node]]));
                 }
                 int[] used = new int[nodeCount];
-                long work = 0;
                 Work = 0;
                 Complete = false;
+                Pruned = true;
                 while (true)
                 {
-                    LabelSearch labels = new(this, tracked, costToBeat, labelsPerNode, maxWork - work);
-                    int rootLabel = labels.Run();
-                    work += labels.Work;
-                    Work = work;
-                    if (rootLabel < 0)
+                    SlotLayout layout = new(this, tracked, costToBeat);
+                    LabelBits = layout.Bits;
+                    if (layout.Bits > maxBits)
                     {
-                        Complete = !labels.Incomplete;
+                        // Too many tracked Monsters. This is a search for the count search.
                         return false;
                     }
-                    PlanTree plan = new(gameData, level);
-                    Array.Clear(used);
-                    labels.AddToPlan(rootLabel, plan, plan.Add(nodeMonsters[Root], PlanTree.NoParent), used);
+                    PlanTree? plan = layout.Bits <= packedBits
+                        ? SearchLabels<Bits128>(layout, costToBeat, labelsPerNode, maxWork - Work, goodEnough, used, out bool incomplete, out bool pruned)
+                        : SearchLabels<BitsWide>(layout, costToBeat, labelsPerNode, maxWork - Work, goodEnough, used, out incomplete, out pruned);
+                    if (plan == null)
+                    {
+                        Complete = !incomplete;
+                        Pruned = pruned || layout.Clamped || costPruned;
+                        return false;
+                    }
                     bool feasible = true;
                     for (int node = 0; node < nodeCount; node++)
                     {
                         if (used[node] > nodeOwned[node])
                         {
                             tracked[node] = true;
+                            trackedMonsters[nodeMonsters[node]] = true;
                             feasible = false;
                         }
                     }
                     if (feasible)
                     {
-                        Complete = !labels.Incomplete;
-                        BestCost = labels.CostOf(rootLabel);
+                        Complete = !incomplete;
+                        BestCost = plan.Cost;
                         BestPlan = plan;
                         return true;
                     }
-                    if (work >= maxWork)
+                    if (Work >= maxWork)
                     {
                         return false;
                     }
@@ -1290,143 +2792,740 @@ namespace Yggdrasil.Main
             }
 
             /// <summary>
-            /// Finds the cheapest plan when the tracked owned Monsters are limited to what the player owns, by dynamic programming over "labels".
-            ///
-            /// A label says: this Monster can be made for this many actions, using this many of each tracked Monster.
-            /// Labels are combined bottom up: a finished label is combined, through every recipe its Monster is an ingredient of,
-            /// with the finished labels of the other ingredients, which creates labels for the recipe's result.
-            /// The number of labels depends on how many tracked Monsters there are and how many of each the player owns, not on how long the plan is.
-            ///
-            /// Three things keep the number of labels down:
-            /// 1. Order. Labels are finished in order of "the least a whole plan around this label can cost" (the label's own cost plus the cheapest possible rest of the plan, priced as in TunePrices).
-            ///    So the search never looks at a label that cannot be part of a plan that is cheaper than the best plan found so far, and it can stop at the first label that is too expensive.
-            /// 2. Replacement. A tracked Monster X can also be made without touching the tracked inventory, for "replacement cost" r(X) actions.
-            ///    A label that wants more of X than the player owns is still kept: the extra ones are made for r(X) each.
-            /// 3. Dominance. Label A makes label B (of the same Monster) pointless if A is at least as cheap as B even after paying r(X) for every X that A uses more of than B.
-            ///    Whatever plan B is part of, A fits in its place: the rest of the plan makes the X it is now missing, at no extra cost overall.
-            ///
-            /// Usage is packed into a UInt128, one bit field per tracked Monster, each with a spare top bit.
-            /// The spare bits make adding two usages, and comparing a usage against a limit, single operations on the whole word.
+            /// Runs one label search, with labels whose bits are of the given kind. Returns the plan of the cheapest label of the target, or null if there is none that beats costToBeat.
             /// </summary>
-            private sealed class LabelSearch
+            private PlanTree? SearchLabels<TBits>(SlotLayout layout, int costToBeat, int labelsPerNode, long maxWork, int goodEnough, int[] used, out bool incomplete, out bool pruned)
+                where TBits : struct, IBits<TBits>
             {
-                private readonly record struct Candidate(int Node, int Option, int Cost, UInt128 Usage, long Priced, int Child0, int Child1, int Child2, int Child3);
-
-                private const long Unreachable = long.MaxValue;
-                private const int NoReplacement = -1;
-                private const int EnqueueWork = 8;
-
-                private readonly ReducedSearch graph;
-                private readonly bool[] tracked;
-                private readonly int[] nodeFields;
-                private readonly int[] fieldShifts;
-                private readonly ulong[] fieldMasks;
-                private readonly int[] fieldCaps;
-                private readonly int[] fieldPrices;
-                private readonly int[] fieldReplaceCosts;
-                private readonly int fieldCount;
-                private readonly int cheapestReplacement = int.MaxValue;
-                private readonly UInt128 limits;
-                private readonly UInt128 guards;
-                private readonly int[] replaceOptions;
-                private readonly int[] minCosts;
-                private readonly long[] contexts;
-                private readonly long refund;
-                private readonly bool solvable;
-                private readonly bool tooWide;
-
-                private readonly List<int> labelNodes = [];
-                private readonly List<int> labelCosts = [];
-                private readonly List<int> labelOptions = [];
-                private readonly List<UInt128> labelUsages = [];
-                private readonly List<long> labelKeys = [];
-                private readonly List<int> labelChildStarts = [];
-                private readonly List<int> labelChildren = [];
-                private readonly List<int>[] finalLabels;
-                private readonly PriorityQueue<Candidate, long> candidates = new();
-                private readonly Dictionary<(int Node, UInt128 Usage), int> cheapestQueued = [];
-                private readonly int[] chosen = new int[MaxIngredients];
-                private int[] left = [];
-                private readonly int labelsPerNode;
-                private readonly long maxWork;
-                private int best;
-                private int bestLabel = -1;
-
-                public LabelSearch(ReducedSearch graph, bool[] tracked, int costToBeat, int labelsPerNode, long maxWork)
+                LabelSearch<TBits> labels = new(this, layout, costToBeat, labelsPerNode, maxWork, goodEnough);
+                int rootLabel = labels.Run();
+                Work += labels.Work;
+                incomplete = labels.Incomplete;
+                pruned = labels.Pruned;
+                if (rootLabel < 0)
                 {
-                    this.graph = graph;
-                    this.tracked = tracked;
-                    this.labelsPerNode = labelsPerNode;
-                    this.maxWork = maxWork;
-                    best = costToBeat;
-                    int nodeCount = graph.nodeCount;
-                    nodeFields = new int[nodeCount];
-                    contexts = new long[nodeCount];
-                    finalLabels = new List<int>[nodeCount];
-                    for (int node = 0; node < nodeCount; node++)
+                    return null;
+                }
+                PlanTree plan = new(gameData, level);
+                Array.Clear(used);
+                labels.AddToPlan(rootLabel, plan, plan.Add(nodeMonsters[Root], PlanTree.NoParent), used);
+                return plan;
+            }
+
+            private static ulong RecipeKey(Span<int> ingredients)
+            {
+                ingredients.Sort();
+                ulong key = 0;
+                foreach (int ingredient in ingredients)
+                {
+                    key = (key << 16) | (uint)(ingredient + 1);
+                }
+                return key;
+            }
+
+            /// <summary>
+            /// What a recipe turns into when the ingredient at the given position is left out: the recipe of the same Monster with the other ingredients (its fixed cost covers the missing one),
+            /// DropToScratch if there are no other ingredients (the Monster's from-scratch plan takes the recipe's place), or DropImpossible.
+            /// </summary>
+            private int DropTarget(int recipe, int position)
+            {
+                if (dropTargets == null)
+                {
+                    dropTargets = new int[recipeIngredients.Length];
+                    Array.Fill(dropTargets, NotComputed);
+                    recipeIndex = [];
+                    Span<int> sorted = stackalloc int[MaxIngredients];
+                    for (int other = 0; other < recipeResults.Length; other++)
                     {
-                        finalLabels[node] = [];
-                        nodeFields[node] = tracked[node] ? fieldCount++ : -1;
+                        int count = recipeIngredientStarts[other + 1] - recipeIngredientStarts[other];
+                        recipeIngredients.AsSpan(recipeIngredientStarts[other], count).CopyTo(sorted);
+                        recipeIndex[(recipeResults[other], RecipeKey(sorted[..count]))] = other;
                     }
-                    fieldShifts = new int[fieldCount];
-                    fieldMasks = new ulong[fieldCount];
-                    fieldCaps = new int[fieldCount];
-                    fieldPrices = new int[fieldCount];
-                    fieldReplaceCosts = new int[fieldCount];
+                }
+                if (dropTargets[position] == NotComputed)
+                {
+                    Span<int> rest = stackalloc int[MaxIngredients];
+                    int kept = 0;
+                    for (int i = recipeIngredientStarts[recipe]; i < recipeIngredientStarts[recipe + 1]; i++)
+                    {
+                        if (i != position)
+                        {
+                            rest[kept++] = recipeIngredients[i];
+                        }
+                    }
+                    int result = recipeResults[recipe];
+                    dropTargets[position] = kept == 0
+                        ? (nodeScratch[result] < Infinite ? DropToScratch : DropImpossible)
+                        : (recipeIndex!.TryGetValue((result, RecipeKey(rest[..kept])), out int target) ? target : DropImpossible);
+                }
+                return dropTargets[position];
+            }
+
+            /// <summary>
+            /// The value of the slot at the given position of a recipe (see LabelSearch): the most that it can cost to leave the slot empty, in actions. 0 if that costs nothing.
+            /// A slot is left empty by using the recipe without that ingredient, or by making the ingredient some other way (makeCost), whichever is cheaper.
+            /// The other slots of the recipe may be empty too, which changes the recipe that this ingredient is left out of. The value is the most expensive of those cases,
+            /// so that any number of slots can be left empty for at most the sum of their values.
+            /// </summary>
+            private int SlotValue(int recipe, int position, bool[] trackedNodes, int makeCost)
+            {
+                int target = DropTarget(recipe, position);
+                if (target == DropImpossible)
+                {
+                    return makeCost;
+                }
+                int result = recipeResults[recipe];
+                long without = target == DropToScratch ? nodeScratch[result] : recipeCosts[target];
+                int value = (int)Math.Max(0, (without - recipeCosts[recipe]) / Scale);
+                int node = recipeIngredients[position];
+                for (int other = recipeIngredientStarts[recipe]; other < recipeIngredientStarts[recipe + 1] && value < makeCost; other++)
+                {
+                    if (other == position || !trackedNodes[recipeIngredients[other]])
+                    {
+                        continue;
+                    }
+                    int smaller = DropTarget(recipe, other);
+                    if (smaller >= 0)
+                    {
+                        int start = recipeIngredientStarts[smaller];
+                        int same = Array.IndexOf(recipeIngredients, node, start, recipeIngredientStarts[smaller + 1] - start);
+                        value = Math.Max(value, SlotValue(smaller, same, trackedNodes, makeCost));
+                    }
+                }
+                return Math.Min(value, makeCost);
+            }
+
+            /// <summary>
+            /// What the label search needs to know about the tracked Monsters: what every slot is worth, and where the counts of the slots are in a label's bits. See LabelSearch.
+            /// </summary>
+            private sealed class SlotLayout
+            {
+                /// <summary>
+                /// The value of a slot that cannot be left empty: the plan has no other way to get that ingredient.
+                /// </summary>
+                public const int Mandatory = int.MaxValue;
+
+                public SlotLayout(ReducedSearch graph, bool[] tracked, int costToBeat)
+                {
+                    int nodeCount = graph.nodeCount;
+                    Tracked = tracked;
 
                     // What it costs to make each Monster without the tracked inventory.
                     int[] sources = new int[nodeCount];
-                    int[] replaceCosts = new int[nodeCount];
-                    replaceOptions = new int[nodeCount];
+                    ReplaceCosts = new int[nodeCount];
+                    ReplaceOptions = new int[nodeCount];
                     for (int node = 0; node < nodeCount; node++)
                     {
                         sources[node] = graph.nodeOwned[node] > 0 && !tracked[node] ? 0 : Infinite;
                     }
-                    graph.Relax(sources, replaceCosts, replaceOptions);
+                    graph.Relax(sources, ReplaceCosts, ReplaceOptions);
 
+                    // The value of every slot, and per tracked Monster the different values that its slots have, highest first.
+                    int positions = graph.recipeIngredients.Length;
+                    PositionValues = new int[positions];
+                    List<int>?[] levels = new List<int>?[nodeCount];
+                    bool[] mandatory = new bool[nodeCount];
+                    for (int recipe = 0; recipe < graph.recipeResults.Length; recipe++)
+                    {
+                        for (int position = graph.recipeIngredientStarts[recipe]; position < graph.recipeIngredientStarts[recipe + 1]; position++)
+                        {
+                            int node = graph.recipeIngredients[position];
+                            if (!tracked[node])
+                            {
+                                continue;
+                            }
+                            int value = graph.SlotValue(recipe, position, tracked, ReplaceCosts[node] < Infinite ? ReplaceCosts[node] / Scale : Mandatory);
+                            PositionValues[position] = value;
+                            if (value == Mandatory)
+                            {
+                                mandatory[node] = true;
+                            }
+                            else if (value > 0 && !(levels[node] ??= []).Contains(value))
+                            {
+                                levels[node]!.Add(value);
+                            }
+                        }
+                    }
+
+                    // One field per value, and one for the slots that cannot be left empty. A field is as wide as the Monster's limit needs, plus a spare bit. Fields do not cross 64 bit words.
+                    NodeFields = new int[nodeCount + 1];
+                    NodeCaps = new int[nodeCount];
+                    NodePrices = new int[nodeCount];
+                    int[] tops = new int[nodeCount];
+                    List<int> shifts = [];
+                    List<ulong> masks = [];
+                    List<int> caps = [];
+                    List<int> values = [];
+                    List<int> weights = [];
+                    List<long> coefficients = [];
                     int bit = 0;
                     for (int node = 0; node < nodeCount; node++)
                     {
-                        int field = nodeFields[node];
-                        if (field < 0)
+                        NodeFields[node] = shifts.Count;
+                        if (!tracked[node])
                         {
                             continue;
                         }
                         // A plan of fewer than costToBeat actions has fewer than 3 * costToBeat + 1 leaves, so it can never use more than that.
-                        long cap = costToBeat == Unobtainable ? graph.nodeOwned[node] : Math.Min(graph.nodeOwned[node], (3L * costToBeat) + 1);
-                        int width = 65 - BitOperations.LeadingZeroCount((ulong)cap);
-                        if (bit + width > MaxUsageBits)
+                        int cap = costToBeat == Unobtainable ? graph.nodeOwned[node] : (int)Math.Min(graph.nodeOwned[node], (3L * costToBeat) + 1);
+                        Clamped |= cap < graph.nodeOwned[node];
+                        int width = 33 - BitOperations.LeadingZeroCount((uint)cap);
+                        List<int> nodeLevels = levels[node] ?? [];
+                        nodeLevels.Sort();
+                        nodeLevels.Reverse();
+                        tops[node] = nodeLevels.Count > 0 ? nodeLevels[0] : 0;
+                        // A price above what the Monster's best slot is worth is pointless: no plan would pay it. It can only be needed where a slot cannot be left empty.
+                        int price = mandatory[node] ? graph.prices[node] : (int)Math.Min(graph.prices[node], (long)tops[node] * Scale);
+                        NodeCaps[node] = cap;
+                        NodePrices[node] = price;
+                        Refund += (long)price * cap;
+                        for (int level = mandatory[node] ? -1 : 0; level < nodeLevels.Count; level++)
                         {
-                            // More tracked Monsters than a usage can hold. The search does not run, and says that it left something out.
-                            tooWide = true;
-                            break;
+                            if ((bit & 63) + width > 64)
+                            {
+                                bit = (bit | 63) + 1;
+                            }
+                            shifts.Add(bit);
+                            masks.Add((1UL << width) - 1);
+                            caps.Add(cap);
+                            bit += width;
+                            MaxWidth = Math.Max(MaxWidth, width);
+                            if (level < 0)
+                            {
+                                // A slot that cannot be left empty costs the price. Its cost and its other fields account for the part of that up to the top value.
+                                values.Add(Mandatory);
+                                weights.Add(0);
+                                coefficients.Add(Math.Max(0, price - ((long)tops[node] * Scale)));
+                            }
+                            else
+                            {
+                                int next = level + 1 < nodeLevels.Count ? nodeLevels[level + 1] : 0;
+                                values.Add(nodeLevels[level]);
+                                weights.Add(nodeLevels[level] - next);
+                                coefficients.Add(-Math.Max(0, ((long)nodeLevels[level] * Scale) - Math.Max((long)next * Scale, price)));
+                            }
                         }
-                        fieldShifts[field] = bit;
-                        fieldMasks[field] = (1UL << width) - 1;
-                        fieldCaps[field] = (int)cap;
-                        limits |= (UInt128)(ulong)cap << bit;
-                        guards |= UInt128.One << (bit + width - 1);
-                        bit += width;
+                    }
+                    NodeFields[nodeCount] = shifts.Count;
+                    Bits = bit;
+                    FieldShifts = shifts.ToArray();
+                    FieldMasks = masks.ToArray();
+                    FieldCaps = caps.ToArray();
+                    FieldValues = values.ToArray();
+                    FieldWeights = weights.ToArray();
+                    FieldCoefficients = coefficients.ToArray();
 
-                        // A price above the replacement cost would be pointless, and the search relies on it not being higher.
-                        fieldReplaceCosts[field] = replaceCosts[node] < Infinite ? replaceCosts[node] / Scale : NoReplacement;
-                        fieldPrices[field] = replaceCosts[node] < Infinite ? Math.Min(graph.prices[node], replaceCosts[node]) : graph.prices[node];
-                        if (fieldReplaceCosts[field] != NoReplacement)
+                    // What a slot adds to a label's cost and to its key (see LabelSearch), and per Monster the lowest key of its slots.
+                    PositionCosts = new int[positions];
+                    PositionKeys = new long[positions];
+                    SourceKeys = new long[nodeCount];
+                    Array.Fill(SourceKeys, long.MaxValue);
+                    for (int position = 0; position < positions; position++)
+                    {
+                        int value = PositionValues[position];
+                        if (value > 0)
                         {
-                            cheapestReplacement = Math.Min(cheapestReplacement, fieldReplaceCosts[field]);
+                            int node = graph.recipeIngredients[position];
+                            PositionCosts[position] = value == Mandatory ? tops[node] : value;
+                            PositionKeys[position] = value == Mandatory ? NodePrices[node] : Math.Min((long)value * Scale, NodePrices[node]);
+                            SourceKeys[node] = Math.Min(SourceKeys[node], PositionKeys[position]);
                         }
-                        refund += (long)fieldPrices[field] * cap;
+                    }
+                }
+
+                public bool[] Tracked { get; }
+
+                public int[] ReplaceCosts { get; }
+
+                public int[] ReplaceOptions { get; }
+
+                /// <summary>
+                /// Per ingredient position of every recipe: the value of the slot there. 0 where there is none: the ingredient is not tracked, or leaving it out costs nothing.
+                /// </summary>
+                public int[] PositionValues { get; }
+
+                public int[] PositionCosts { get; }
+
+                public long[] PositionKeys { get; }
+
+                public long[] SourceKeys { get; }
+
+                /// <summary>
+                /// The fields of node n are NodeFields[n] up to NodeFields[n + 1]: first the one for slots that cannot be left empty, if it has any, then one per slot value, highest value first.
+                /// </summary>
+                public int[] NodeFields { get; }
+
+                public int[] NodeCaps { get; }
+
+                public int[] NodePrices { get; }
+
+                public int[] FieldShifts { get; }
+
+                public ulong[] FieldMasks { get; }
+
+                public int[] FieldCaps { get; }
+
+                /// <summary>
+                /// The slot value that the field counts: it holds the number of slots that are worth at least this much. Mandatory for the field of the slots that cannot be left empty.
+                /// </summary>
+                public int[] FieldValues { get; }
+
+                /// <summary>
+                /// The difference between the field's value and the next lower one. The sum of weight * count over a Monster's fields is the total value of its slots.
+                /// </summary>
+                public int[] FieldWeights { get; }
+
+                /// <summary>
+                /// What one more slot in the field adds to a label's key, scaled. For a field that counts slots by value, that is minus the part of the field's weight that lies above the Monster's price.
+                /// </summary>
+                public long[] FieldCoefficients { get; }
+
+                /// <summary>
+                /// The number of bits of the widest field.
+                /// </summary>
+                public int MaxWidth { get; }
+
+                public long Refund { get; }
+
+                public int Bits { get; }
+
+                /// <summary>
+                /// True if the cost to beat made the limit of a Monster lower than what the player owns.
+                /// </summary>
+                public bool Clamped { get; }
+            }
+
+            /// <summary>
+            /// The bits of a label: a row of small counters ("fields"), each with a spare top bit, so that whole rows can be added and compared at once.
+            /// </summary>
+            private interface IBits<TSelf> : IEquatable<TSelf>
+                where TSelf : struct, IBits<TSelf>
+            {
+                static abstract TSelf Zero(int bits);
+
+                static abstract TSelf Add(TSelf left, TSelf right);
+
+                static abstract TSelf AddField(TSelf bits, int shift, ulong amount);
+
+                static abstract TSelf SubtractField(TSelf bits, int shift, ulong amount);
+
+                static abstract ulong Field(TSelf bits, int shift, ulong mask);
+
+                /// <summary>
+                /// True if every field of bits is at most the matching field of limits. Guards has the spare bit of every field set.
+                /// Subtracting from the limits with their spare bits set borrows from a spare bit exactly where a field is too large.
+                /// </summary>
+                static abstract bool Within(TSelf bits, TSelf limits, TSelf guards);
+
+                /// <summary>
+                /// Finds the fields of bits that are greater than the matching field of limits. Writes the positions of their spare bits to positions, and returns how many there are.
+                /// </summary>
+                static abstract int Excess(TSelf bits, TSelf limits, TSelf guards, int[] positions);
+
+                /// <summary>
+                /// Lowers every field of bits that is above the matching field of limits to that limit. False, and nothing changes, if one of those fields is a hard one (its spare bit is set in hard).
+                /// Steps is the width of the widest field, less 1.
+                /// </summary>
+                static abstract bool Saturate(ref TSelf bits, TSelf limits, TSelf guards, TSelf hard, int steps);
+            }
+
+            /// <summary>
+            /// Up to 128 bits. This is what almost every search uses.
+            /// </summary>
+            private readonly struct Bits128(UInt128 value) : IBits<Bits128>
+            {
+                public const int Capacity = 128;
+
+                private readonly UInt128 value = value;
+
+                public static Bits128 Zero(int bits) => default;
+
+                public static Bits128 Add(Bits128 left, Bits128 right) => new(left.value + right.value);
+
+                public static Bits128 AddField(Bits128 bits, int shift, ulong amount) => new(bits.value + ((UInt128)amount << shift));
+
+                public static Bits128 SubtractField(Bits128 bits, int shift, ulong amount) => new(bits.value - ((UInt128)amount << shift));
+
+                public static ulong Field(Bits128 bits, int shift, ulong mask) => unchecked((ulong)(bits.value >> shift)) & mask;
+
+                public static bool Within(Bits128 bits, Bits128 limits, Bits128 guards) => (((limits.value | guards.value) - bits.value) & guards.value) == guards.value;
+
+                public static int Excess(Bits128 bits, Bits128 limits, Bits128 guards, int[] positions)
+                {
+                    UInt128 over = ~((limits.value | guards.value) - bits.value) & guards.value;
+                    if (over == UInt128.Zero)
+                    {
+                        return 0;
+                    }
+                    ulong low = unchecked((ulong)over);
+                    ulong high = (ulong)(over >> 64);
+                    int count = 0;
+                    while (low != 0)
+                    {
+                        positions[count++] = BitOperations.TrailingZeroCount(low);
+                        low &= low - 1;
+                    }
+                    while (high != 0)
+                    {
+                        positions[count++] = 64 + BitOperations.TrailingZeroCount(high);
+                        high &= high - 1;
+                    }
+                    return count;
+                }
+
+                public static bool Saturate(ref Bits128 bits, Bits128 limits, Bits128 guards, Bits128 hard, int steps)
+                {
+                    // The spare bits of the fields that are within their limit.
+                    UInt128 within = ((limits.value | guards.value) - bits.value) & guards.value;
+                    if (within == guards.value)
+                    {
+                        return true;
+                    }
+                    if (((within ^ guards.value) & hard.value) != UInt128.Zero)
+                    {
+                        return false;
+                    }
+                    // Spread every one of those spare bits down over its own field. The spare bit of the field below stops it.
+                    UInt128 keep = within;
+                    for (int i = 0; i < steps; i++)
+                    {
+                        keep |= (keep >> 1) & ~guards.value;
+                    }
+                    bits = new Bits128((bits.value & keep) | (limits.value & ~keep));
+                    return true;
+                }
+
+                public bool Equals(Bits128 other) => value == other.value;
+
+                public override bool Equals(object? obj) => obj is Bits128 other && Equals(other);
+
+                public override int GetHashCode() => value.GetHashCode();
+            }
+
+            /// <summary>
+            /// Any number of bits, for searches with more tracked Monsters than fit in 128 bits. Slower, because every value is an array.
+            /// </summary>
+            private readonly struct BitsWide(ulong[] words) : IBits<BitsWide>
+            {
+                private readonly ulong[] words = words;
+
+                public static BitsWide Zero(int bits) => new(new ulong[(bits + 63) / 64]);
+
+                public static BitsWide Add(BitsWide left, BitsWide right)
+                {
+                    ulong[] sum = new ulong[left.words.Length];
+                    for (int i = 0; i < sum.Length; i++)
+                    {
+                        sum[i] = left.words[i] + right.words[i];
+                    }
+                    return new BitsWide(sum);
+                }
+
+                public static BitsWide AddField(BitsWide bits, int shift, ulong amount)
+                {
+                    ulong[] copy = (ulong[])bits.words.Clone();
+                    copy[shift >> 6] += amount << (shift & 63);
+                    return new BitsWide(copy);
+                }
+
+                public static BitsWide SubtractField(BitsWide bits, int shift, ulong amount)
+                {
+                    ulong[] copy = (ulong[])bits.words.Clone();
+                    copy[shift >> 6] -= amount << (shift & 63);
+                    return new BitsWide(copy);
+                }
+
+                public static ulong Field(BitsWide bits, int shift, ulong mask) => (bits.words[shift >> 6] >> (shift & 63)) & mask;
+
+                public static bool Within(BitsWide bits, BitsWide limits, BitsWide guards)
+                {
+                    for (int i = 0; i < bits.words.Length; i++)
+                    {
+                        if ((((limits.words[i] | guards.words[i]) - bits.words[i]) & guards.words[i]) != guards.words[i])
+                        {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+
+                public static int Excess(BitsWide bits, BitsWide limits, BitsWide guards, int[] positions)
+                {
+                    int count = 0;
+                    for (int i = 0; i < bits.words.Length; i++)
+                    {
+                        ulong over = ~((limits.words[i] | guards.words[i]) - bits.words[i]) & guards.words[i];
+                        while (over != 0)
+                        {
+                            positions[count++] = (64 * i) + BitOperations.TrailingZeroCount(over);
+                            over &= over - 1;
+                        }
+                    }
+                    return count;
+                }
+
+                public static bool Saturate(ref BitsWide bits, BitsWide limits, BitsWide guards, BitsWide hard, int steps)
+                {
+                    if (Within(bits, limits, guards))
+                    {
+                        return true;
+                    }
+                    ulong[] result = new ulong[bits.words.Length];
+                    for (int i = 0; i < result.Length; i++)
+                    {
+                        ulong within = ((limits.words[i] | guards.words[i]) - bits.words[i]) & guards.words[i];
+                        if (((within ^ guards.words[i]) & hard.words[i]) != 0)
+                        {
+                            return false;
+                        }
+                        ulong keep = within;
+                        for (int step = 0; step < steps; step++)
+                        {
+                            keep |= (keep >> 1) & ~guards.words[i];
+                        }
+                        result[i] = (bits.words[i] & keep) | (limits.words[i] & ~keep);
+                    }
+                    bits = new BitsWide(result);
+                    return true;
+                }
+
+                public bool Equals(BitsWide other) => words.AsSpan().SequenceEqual(other.words);
+
+                public override bool Equals(object? obj) => obj is BitsWide other && Equals(other);
+
+                public override int GetHashCode()
+                {
+                    HashCode hash = new();
+                    foreach (ulong word in words)
+                    {
+                        hash.Add(word);
+                    }
+                    return hash.ToHashCode();
+                }
+            }
+
+            /// <summary>
+            /// Finds the cheapest plan when the tracked owned Monsters are limited to what the player owns, by dynamic programming over "labels".
+            ///
+            /// Slots. Wherever a plan takes a tracked Monster X from the inventory, it could also do without it: use the recipe that has another ingredient in X's place,
+            /// or make X some other way. Such a place is a "slot" for X, and what doing without X costs there is the slot's value.
+            /// So a plan does not have to decide where the owned Monsters go while it is being put together. It is priced as if all of its slots were empty,
+            /// and in the end the player's X go into the most valuable slots for X, as many as the player owns. Each one takes the slot's value off the cost.
+            ///
+            /// A label says: this Monster can be made for this many actions with all slots empty, and the plan for it has these slots.
+            /// Labels are combined bottom up: a finished label is combined, through every recipe its Monster is an ingredient of,
+            /// with the finished labels of the other ingredients, which creates labels for the recipe's result.
+            /// Of a Monster's slots only the most valuable ones can ever be filled, as many as the player owns. So that is all a label keeps of them,
+            /// and the number of labels does not depend on how long the plan is.
+            ///
+            /// Two things keep the number of labels down:
+            /// 1. Order. Labels are finished in order of "the least that a whole plan around this label can cost" (the label's cost, less what its slots are worth beyond the prices of TunePrices,
+            ///    plus the cheapest possible rest of the plan, priced the same way).
+            ///    So the search never looks at a label that cannot be part of a plan that is cheaper than the best plan found so far, and it can stop at the first label that is too expensive.
+            /// 2. Dominance. Label A makes label B (of the same Monster) pointless if A is at least as cheap as B, even after paying for every slot that B has and A lacks.
+            ///    Whatever plan B is part of, A fits in its place and the result is at least as cheap.
+            ///
+            /// A label's slots are stored as counts: for every tracked Monster and every value v that its slots can have, the number of slots worth at least v, at most the number the player owns.
+            /// The counts are packed into bit fields, each with a spare top bit. That makes adding the slots of two labels, and testing whether one label has all the slots of another, single operations.
+            /// </summary>
+            private sealed class LabelSearch<TBits>
+                where TBits : struct, IBits<TBits>
+            {
+                private readonly record struct Candidate(int Node, int Option, int Cost, int Slots, int Filled, TBits Profile, long Key, int Child0, int Child1, int Child2, int Child3);
+
+                /// <summary>
+                /// One or two ingredients of a recipe with their labels chosen: what they cost together, and their slots. See CombineHalves.
+                /// </summary>
+                private readonly record struct Half(int Cost, int Filled, long Key, TBits Profile, int First, int Second);
+
+                /// <summary>
+                /// The order in which candidates become labels: lowest bound first. That is what makes the search correct.
+                /// Among equal bounds, which are very common: the Monster closest to the target first, so that complete plans turn up as early as possible,
+                /// then the cheapest label, then the one with the most slots, so that a label is finished before the labels that it makes pointless.
+                /// </summary>
+                private readonly struct Priority(long bound, long context, int cost, int slots) : IComparable<Priority>
+                {
+                    public long Bound { get; } = bound;
+
+                    private long Context { get; } = context;
+
+                    private int Cost { get; } = cost;
+
+                    private int Slots { get; } = slots;
+
+                    public int CompareTo(Priority other) =>
+                        Bound != other.Bound ? Bound.CompareTo(other.Bound)
+                        : Context != other.Context ? Context.CompareTo(other.Context)
+                        : Cost != other.Cost ? Cost.CompareTo(other.Cost)
+                        : other.Slots.CompareTo(Slots);
+                }
+
+                private const long Unreachable = long.MaxValue;
+                private const int EnqueueWork = 8;
+                private const int FromLabel = 0;
+                private const int FromInventory = 1;
+                private const int Made = 2;
+                private const int LeftOut = 3;
+
+                private readonly ReducedSearch graph;
+                private readonly SlotLayout layout;
+                private readonly bool[] tracked;
+                private readonly int fieldCount;
+                private readonly bool anyMandatory;
+                private readonly int smallestWeight = int.MaxValue;
+                private readonly TBits zero;
+                private readonly TBits limits;
+                private readonly TBits guards;
+                private readonly TBits hard;
+                private readonly TBits full;
+                private readonly int[] spareBitFields;
+                private readonly int[] excess;
+                private readonly int[] fullCosts;
+                private readonly TBits[] positionProfiles;
+                private readonly long[] positionMinKeys;
+                private readonly int[] minCosts;
+                private readonly long[] contexts;
+                private readonly bool solvable;
+
+                private readonly List<int> labelNodes = [];
+                private readonly List<int> labelCosts = [];
+                private readonly List<int> labelOptions = [];
+                private readonly List<TBits> labelProfiles = [];
+                private readonly List<long> labelKeys = [];
+                private readonly List<int> labelFilled = [];
+                private readonly List<int> labelChildStarts = [];
+                private readonly List<int> labelChildren = [];
+                private readonly List<int>[] finalLabels;
+                private readonly List<int>[] dominators;
+                private readonly int[] wideRecipes;
+                private readonly int[] halfPositions;
+                private readonly List<Half>?[] halves;
+                private readonly PriorityQueue<Candidate, Priority> candidates = new();
+                private readonly Dictionary<(int Node, TBits Profile), int> cheapestQueued = [];
+                private readonly int[] chosen = new int[MaxIngredients];
+                private readonly List<(int Node, int Value)> planSlots = [];
+                private bool[] filled = [];
+                private int nextSlot;
+                private readonly int labelsPerNode;
+                private readonly long maxWork;
+                private readonly int goodEnough;
+                private int best;
+                private int bestLabel = -1;
+
+                public LabelSearch(ReducedSearch graph, SlotLayout layout, int costToBeat, int labelsPerNode, long maxWork, int goodEnough)
+                {
+                    this.graph = graph;
+                    this.layout = layout;
+                    this.labelsPerNode = labelsPerNode;
+                    this.maxWork = maxWork;
+                    this.goodEnough = goodEnough;
+                    tracked = layout.Tracked;
+                    best = costToBeat;
+                    int nodeCount = graph.nodeCount;
+                    finalLabels = new List<int>[nodeCount];
+                    dominators = new List<int>[nodeCount];
+                    fullCosts = new int[nodeCount];
+                    for (int node = 0; node < nodeCount; node++)
+                    {
+                        finalLabels[node] = [];
+                        dominators[node] = [];
+                        fullCosts[node] = int.MaxValue;
+                    }
+
+                    fieldCount = layout.FieldShifts.Length;
+                    zero = TBits.Zero(layout.Bits);
+                    limits = zero;
+                    guards = zero;
+                    hard = zero;
+                    full = zero;
+                    spareBitFields = new int[layout.Bits];
+                    excess = new int[fieldCount];
+                    for (int field = 0; field < fieldCount; field++)
+                    {
+                        spareBitFields[layout.FieldShifts[field] + BitOperations.Log2(layout.FieldMasks[field])] = field;
+                        limits = TBits.AddField(limits, layout.FieldShifts[field], (ulong)layout.FieldCaps[field]);
+                        guards = TBits.AddField(guards, layout.FieldShifts[field], (layout.FieldMasks[field] >> 1) + 1);
+                        if (layout.FieldValues[field] == SlotLayout.Mandatory)
+                        {
+                            anyMandatory = true;
+                            hard = TBits.AddField(hard, layout.FieldShifts[field], (layout.FieldMasks[field] >> 1) + 1);
+                        }
+                        else
+                        {
+                            smallestWeight = Math.Min(smallestWeight, layout.FieldWeights[field]);
+                            full = TBits.AddField(full, layout.FieldShifts[field], (ulong)layout.FieldCaps[field]);
+                        }
+                    }
+
+                    // What a slot adds to a label's bits: one in every field of its Monster that counts slots of its value.
+                    int positions = graph.recipeIngredients.Length;
+                    positionProfiles = new TBits[positions];
+                    for (int position = 0; position < positions; position++)
+                    {
+                        positionProfiles[position] = zero;
+                        int value = layout.PositionValues[position];
+                        if (value > 0)
+                        {
+                            int node = graph.recipeIngredients[position];
+                            for (int field = layout.NodeFields[node]; field < layout.NodeFields[node + 1]; field++)
+                            {
+                                if (layout.FieldValues[field] <= value)
+                                {
+                                    positionProfiles[position] = TBits.AddField(positionProfiles[position], layout.FieldShifts[field], 1);
+                                }
+                            }
+                        }
                     }
 
                     // The cheapest priced cost of every node, and from that the cheapest priced cost of the rest of a plan around every node ("context").
+                    int[] sources = new int[nodeCount];
+                    contexts = new long[nodeCount];
                     for (int node = 0; node < nodeCount; node++)
                     {
-                        sources[node] = graph.nodeOwned[node] > 0 ? (tracked[node] ? fieldPrices[nodeFields[node]] : 0) : Infinite;
+                        sources[node] = graph.nodeOwned[node] > 0 ? (tracked[node] ? layout.NodePrices[node] : 0) : Infinite;
                         contexts[node] = Unreachable;
                     }
                     minCosts = new int[nodeCount];
                     graph.Relax(sources, minCosts, new int[nodeCount]);
                     solvable = minCosts[Root] < Infinite;
+                    positionMinKeys = new long[positions];
+                    for (int position = 0; position < positions; position++)
+                    {
+                        long key = minCosts[graph.recipeIngredients[position]];
+                        positionMinKeys[position] = layout.PositionValues[position] > 0 ? Math.Min(key, layout.PositionKeys[position]) : key;
+                    }
+
+                    // Recipes with more than 2 ingredients are put together in two halves (see CombineHalves). The ingredient with the most expensive plans shares a half with the one with the cheapest,
+                    // and of 3 ingredients the most expensive one is a half on its own: expensive plans are the ones that come in many variations.
+                    wideRecipes = new int[graph.recipeResults.Length];
+                    List<int> order = [];
+                    Span<int> sorted = stackalloc int[MaxIngredients];
+                    for (int recipe = 0; recipe < wideRecipes.Length; recipe++)
+                    {
+                        int start = graph.recipeIngredientStarts[recipe];
+                        int count = graph.recipeIngredientStarts[recipe + 1] - start;
+                        wideRecipes[recipe] = -1;
+                        if (count <= 2)
+                        {
+                            continue;
+                        }
+                        wideRecipes[recipe] = order.Count / MaxIngredients;
+                        for (int i = 0; i < count; i++)
+                        {
+                            int position = start + i;
+                            int at = i;
+                            while (at > 0 && minCosts[graph.recipeIngredients[sorted[at - 1]]] < minCosts[graph.recipeIngredients[position]])
+                            {
+                                sorted[at] = sorted[at - 1];
+                                at--;
+                            }
+                            sorted[at] = position;
+                        }
+                        order.AddRange(count == MaxIngredients ? [sorted[0], sorted[3], sorted[1], sorted[2]] : [sorted[1], sorted[2], sorted[0], -1]);
+                    }
+                    halfPositions = order.ToArray();
+                    halves = new List<Half>?[halfPositions.Length / 2];
+
                     PriorityQueue<int, long> queue = new();
                     contexts[Root] = 0;
                     queue.Enqueue(Root, 0);
@@ -1442,15 +3541,15 @@ namespace Yggdrasil.Main
                             bool possible = true;
                             for (int i = graph.recipeIngredientStarts[recipe]; i < graph.recipeIngredientStarts[recipe + 1] && possible; i++)
                             {
-                                possible = minCosts[graph.recipeIngredients[i]] < Infinite;
-                                total += minCosts[graph.recipeIngredients[i]];
+                                possible = positionMinKeys[i] < Infinite;
+                                total += positionMinKeys[i];
                             }
                             for (int i = graph.recipeIngredientStarts[recipe]; i < graph.recipeIngredientStarts[recipe + 1] && possible; i++)
                             {
                                 int ingredient = graph.recipeIngredients[i];
-                                if (total - minCosts[ingredient] < contexts[ingredient])
+                                if (total - positionMinKeys[i] < contexts[ingredient])
                                 {
-                                    contexts[ingredient] = total - minCosts[ingredient];
+                                    contexts[ingredient] = total - positionMinKeys[i];
                                     queue.Enqueue(ingredient, contexts[ingredient]);
                                 }
                             }
@@ -1464,85 +3563,149 @@ namespace Yggdrasil.Main
                 public long Work { get; private set; }
 
                 /// <summary>
-                /// True if the search skipped something: it ran into the work limit or into the limit on labels per Monster, or there were too many tracked Monsters. Its result is then not proven to be the best.
+                /// True if the search skipped something: it ran into the work limit or into the limit on labels per Monster. Its result is then not proven to be the best.
                 /// </summary>
                 public bool Incomplete { get; private set; }
 
-                public int CostOf(int label) => labelCosts[label];
+                /// <summary>
+                /// True if the search left something out because it would have cost too much. If not, the cost to beat made no difference to what the search found.
+                /// </summary>
+                public bool Pruned { get; private set; }
 
                 /// <summary>
                 /// The highest bound that a label may have, to still be part of a plan that beats the best plan so far.
                 /// </summary>
-                private long Threshold => best == Unobtainable ? long.MaxValue : ((long)(best - 1) * Scale) + refund;
+                private long Threshold => best == Unobtainable ? long.MaxValue : ((long)(best - 1) * Scale) + layout.Refund;
+
+                private int Field(TBits bits, int field) => (int)TBits.Field(bits, layout.FieldShifts[field], layout.FieldMasks[field]);
 
                 /// <summary>
-                /// True if every field of usage is at most the matching field of limit. Subtracting from the limit with its spare bits set borrows from a spare bit exactly where a field is too large.
+                /// What a plan really costs: its cost with all slots empty, less the value of the slots that the player's Monsters go into.
                 /// </summary>
-                private bool Within(UInt128 usage, UInt128 limit) => (((limit | guards) - usage) & guards) == guards;
-
-                private int Field(UInt128 usage, int field) => (int)((ulong)(usage >> fieldShifts[field]) & fieldMasks[field]);
-
-                /// <summary>
-                /// True if a finished label of the node makes a label with this cost and usage pointless.
-                /// </summary>
-                private bool IsDominated(int node, int cost, UInt128 usage)
+                private int FilledCost(int cost, TBits profile)
                 {
-                    List<int> nodeLabels = finalLabels[node];
-                    Work += nodeLabels.Count;
+                    long total = cost;
+                    for (int field = 0; field < fieldCount; field++)
+                    {
+                        total -= (long)layout.FieldWeights[field] * Field(profile, field);
+                    }
+                    return (int)total;
+                }
+
+                /// <summary>
+                /// True if a finished label of the node makes a label with this cost and these slots pointless.
+                /// </summary>
+                private bool IsDominated(int node, int cost, int filled, long key, TBits profile)
+                {
+                    // Most labels are made pointless by one of a few strong labels. Those are kept at the front of the list, so that they are tried first.
+                    // A label can only make another pointless if it is no more expensive, both with all slots empty and with all slots filled. That rules out most pairs without a look at the slots.
+                    List<int> nodeLabels = dominators[node];
                     for (int i = 0; i < nodeLabels.Count; i++)
                     {
                         int other = nodeLabels[i];
-                        int budget = cost - labelCosts[other];
-                        if (budget < 0)
+                        if (labelCosts[other] <= cost && labelFilled[other] <= filled && labelKeys[other] <= key && Dominates(labelCosts[other], labelProfiles[other], cost, profile))
                         {
-                            continue;
-                        }
-                        UInt128 otherUsage = labelUsages[other];
-                        if (Within(otherUsage, usage))
-                        {
-                            return true;
-                        }
-                        if (budget < cheapestReplacement)
-                        {
-                            continue;
-                        }
-                        bool dominated = true;
-                        for (int field = 0; field < fieldCount && dominated; field++)
-                        {
-                            int extra = Field(otherUsage, field) - Field(usage, field);
-                            if (extra > 0)
-                            {
-                                long charge = fieldReplaceCosts[field] == NoReplacement ? long.MaxValue : (long)extra * fieldReplaceCosts[field];
-                                dominated = charge <= budget;
-                                budget -= dominated ? (int)charge : 0;
-                            }
-                        }
-                        if (dominated)
-                        {
+                            Work += i + 1;
+                            nodeLabels.RemoveAt(i);
+                            nodeLabels.Insert(0, other);
                             return true;
                         }
                     }
+                    Work += nodeLabels.Count;
                     return false;
                 }
 
-                private void Queue(int node, int cost, int option, UInt128 usage, long priced, int child0 = -1, int child1 = -1, int child2 = -1, int child3 = -1)
+                /// <summary>
+                /// True if plans with the first cost and slots make plans (for the same thing) with the second cost and slots pointless:
+                /// the first is at least as cheap, even after paying for every slot that the second has and the first lacks.
+                /// </summary>
+                private bool Dominates(int cost, TBits profile, int otherCost, TBits otherProfile)
+                {
+                    int budget = otherCost - cost;
+                    if (budget < 0)
+                    {
+                        return false;
+                    }
+                    if (anyMandatory)
+                    {
+                        // A slot that cannot be left empty is no asset: there the first may not have more.
+                        int more = TBits.Excess(profile, otherProfile, guards, excess);
+                        for (int i = 0; i < more; i++)
+                        {
+                            if (layout.FieldValues[spareBitFields[excess[i]]] == SlotLayout.Mandatory)
+                            {
+                                return false;
+                            }
+                        }
+                    }
+                    // The fields in which the first has fewer slots. Each of those slots has to be paid for.
+                    int count = TBits.Excess(otherProfile, profile, guards, excess);
+                    if (count == 0)
+                    {
+                        return true;
+                    }
+                    if (!anyMandatory && (long)count * smallestWeight > budget)
+                    {
+                        return false;
+                    }
+                    for (int i = 0; i < count; i++)
+                    {
+                        int field = spareBitFields[excess[i]];
+                        if (layout.FieldValues[field] == SlotLayout.Mandatory)
+                        {
+                            continue;
+                        }
+                        long charge = (long)(Field(otherProfile, field) - Field(profile, field)) * layout.FieldWeights[field];
+                        if (charge > budget)
+                        {
+                            return false;
+                        }
+                        budget -= (int)charge;
+                    }
+                    return true;
+                }
+
+                /// <summary>
+                /// Makes a candidate for a label, unless it is certain to be pointless. The key that is passed in may be too low, never too high. The real key is only computed for the few candidates that get that far.
+                /// </summary>
+                private void Queue(int node, int cost, int option, TBits profile, long lowKey, int child0 = -1, int child1 = -1, int child2 = -1, int child3 = -1)
                 {
                     if (contexts[node] == Unreachable)
                     {
                         return;
                     }
-                    long bound = contexts[node] + ((long)cost * Scale) + priced;
+                    if (contexts[node] + lowKey > Threshold)
+                    {
+                        Pruned = true;
+                        return;
+                    }
+                    if (cheapestQueued.TryGetValue((node, profile), out int queued) && queued <= cost)
+                    {
+                        return;
+                    }
+                    long key = (long)cost * Scale;
+                    long filled = cost;
+                    int slots = 0;
+                    for (int field = 0; field < fieldCount; field++)
+                    {
+                        int count = Field(profile, field);
+                        key += layout.FieldCoefficients[field] * count;
+                        filled -= (long)layout.FieldWeights[field] * count;
+                        slots += count;
+                    }
+                    long bound = contexts[node] + key;
                     if (bound > Threshold)
                     {
+                        Pruned = true;
                         return;
                     }
-                    if (cheapestQueued.TryGetValue((node, usage), out int queued) && queued <= cost)
+                    cheapestQueued[(node, profile)] = cost;
+                    if (cost < fullCosts[node] && profile.Equals(full))
                     {
-                        return;
+                        fullCosts[node] = cost;
                     }
-                    cheapestQueued[(node, usage)] = cost;
                     Work += EnqueueWork;
-                    candidates.Enqueue(new Candidate(node, option, cost, usage, priced, child0, child1, child2, child3), bound);
+                    candidates.Enqueue(new Candidate(node, option, cost, slots, (int)filled, profile, key, child0, child1, child2, child3), new Priority(bound, contexts[node], cost, slots));
                 }
 
                 /// <summary>
@@ -1550,40 +3713,37 @@ namespace Yggdrasil.Main
                 /// </summary>
                 public int Run()
                 {
-                    if (tooWide)
-                    {
-                        Incomplete = true;
-                        return -1;
-                    }
                     if (!solvable)
                     {
                         return -1;
                     }
                     for (int node = 0; node < graph.nodeCount; node++)
                     {
+                        if (tracked[node])
+                        {
+                            // The label that stands for "a slot". Its cost and slots depend on the recipe that it is used in, see Combine.
+                            // A tracked Monster needs no other labels without slots: making it some other way is what an empty slot is.
+                            if (layout.SourceKeys[node] != long.MaxValue)
+                            {
+                                Queue(node, 0, OptionSource, zero, layout.SourceKeys[node]);
+                            }
+                            continue;
+                        }
                         if (graph.nodeOwned[node] > 0)
                         {
-                            int field = nodeFields[node];
-                            if (field < 0)
-                            {
-                                Queue(node, 0, OptionSource, UInt128.Zero, 0);
-                            }
-                            else
-                            {
-                                Queue(node, 0, OptionSource, UInt128.One << fieldShifts[field], fieldPrices[field]);
-                            }
+                            Queue(node, 0, OptionSource, zero, 0);
                         }
                         if (graph.nodeAcquirable[node])
                         {
-                            Queue(node, 1, OptionAcquire, UInt128.Zero, 0);
+                            Queue(node, 1, OptionAcquire, zero, Scale);
                         }
                         if (graph.nodeScratch[node] < Infinite)
                         {
-                            Queue(node, graph.nodeScratch[node] / Scale, OptionScratch, UInt128.Zero, 0);
+                            Queue(node, graph.nodeScratch[node] / Scale, OptionScratch, zero, graph.nodeScratch[node]);
                         }
                     }
 
-                    while (candidates.TryDequeue(out Candidate candidate, out long bound) && bound <= Threshold)
+                    while (candidates.TryDequeue(out Candidate candidate, out Priority priority) && priority.Bound <= Threshold)
                     {
                         if (Work >= maxWork)
                         {
@@ -1591,13 +3751,20 @@ namespace Yggdrasil.Main
                             break;
                         }
                         int node = candidate.Node;
-                        if (cheapestQueued[(node, candidate.Usage)] != candidate.Cost || IsDominated(node, candidate.Cost, candidate.Usage))
+                        if (cheapestQueued[(node, candidate.Profile)] != candidate.Cost)
                         {
                             continue;
                         }
+                        bool slot = candidate.Option == OptionSource && tracked[node];
                         if (finalLabels[node].Count >= labelsPerNode)
                         {
+                            // The Monster has all the labels that this search allows it. This one might have been pointless anyway, but finding that out is the expensive part.
                             Incomplete = true;
+                            continue;
+                        }
+                        bool dominated = !slot && ((tracked[node] && candidate.Slots == 0) || IsDominated(node, candidate.Cost, candidate.Filled, candidate.Key, candidate.Profile));
+                        if (dominated)
+                        {
                             continue;
                         }
 
@@ -1605,8 +3772,9 @@ namespace Yggdrasil.Main
                         labelNodes.Add(node);
                         labelCosts.Add(candidate.Cost);
                         labelOptions.Add(candidate.Option);
-                        labelUsages.Add(candidate.Usage);
-                        labelKeys.Add(((long)candidate.Cost * Scale) + candidate.Priced);
+                        labelProfiles.Add(candidate.Profile);
+                        labelKeys.Add(candidate.Key);
+                        labelFilled.Add(candidate.Filled);
                         labelChildStarts.Add(labelChildren.Count);
                         if (candidate.Option >= 0)
                         {
@@ -1617,13 +3785,23 @@ namespace Yggdrasil.Main
                             }
                         }
                         finalLabels[node].Add(label);
+                        if (!slot)
+                        {
+                            dominators[node].Add(label);
+                        }
                         if (node == Root)
                         {
                             // A plan. It is not expanded: a plan that makes the target on the way to the target is never the cheapest.
-                            if (candidate.Cost < best)
+                            int cost = candidate.Filled;
+                            if (cost < best)
                             {
-                                best = candidate.Cost;
+                                best = cost;
                                 bestLabel = label;
+                                if (best <= goodEnough)
+                                {
+                                    // No plan is cheaper than this, so there is nothing left to look for.
+                                    break;
+                                }
                             }
                             continue;
                         }
@@ -1636,14 +3814,27 @@ namespace Yggdrasil.Main
                             {
                                 continue;
                             }
+                            if (finalLabels[result].Count >= labelsPerNode)
+                            {
+                                Incomplete = true;
+                                continue;
+                            }
                             long keyLimit = Threshold == long.MaxValue ? long.MaxValue : Threshold - contexts[result];
                             int start = graph.recipeIngredientStarts[recipe];
                             int end = graph.recipeIngredientStarts[recipe + 1];
                             for (int position = start; position < end; position++)
                             {
-                                if (graph.recipeIngredients[position] == node)
+                                if (graph.recipeIngredients[position] != node)
                                 {
-                                    Combine(recipe, start, position, label, graph.recipeCosts[recipe] / Scale, UInt128.Zero, 0, keyLimit);
+                                    continue;
+                                }
+                                if (end - start <= 2)
+                                {
+                                    Combine(recipe, start, position, label, graph.recipeCosts[recipe] / Scale, zero, graph.recipeCosts[recipe], keyLimit);
+                                }
+                                else
+                                {
+                                    CombineHalves(recipe, position, label, keyLimit);
                                 }
                             }
                         }
@@ -1654,24 +3845,25 @@ namespace Yggdrasil.Main
                 /// <summary>
                 /// Creates the labels of a recipe's result that use the new label at the given ingredient position, by choosing a finished label for every other ingredient.
                 /// Where the same Monster is an ingredient more than once, earlier positions only take older labels, so that every combination is created exactly once.
-                /// The labels of a Monster are finished in order of their priced cost, so the loop can stop at the first label that makes the combination too expensive.
+                /// The labels of a Monster are finished in order of their key, so the loop can stop at the first label that makes the combination too expensive.
+                /// The key of a combination is at least the sum of the keys of its parts. Forgetting slots that can never be filled only raises it.
                 /// </summary>
-                private void Combine(int recipe, int current, int position, int newLabel, int cost, UInt128 usage, long priced, long keyLimit)
+                private void Combine(int recipe, int current, int position, int newLabel, int cost, TBits profile, long lowKey, long keyLimit)
                 {
                     int start = graph.recipeIngredientStarts[recipe];
                     int end = graph.recipeIngredientStarts[recipe + 1];
+                    int result = graph.recipeResults[recipe];
                     if (current == end)
                     {
-                        Queue(graph.recipeResults[recipe], cost, recipe, usage, priced, chosen[0], end - start > 1 ? chosen[1] : -1, end - start > 2 ? chosen[2] : -1, end - start > 3 ? chosen[3] : -1);
+                        Queue(result, cost, recipe, profile, lowKey, chosen[0], end - start > 1 ? chosen[1] : -1, end - start > 2 ? chosen[2] : -1, end - start > 3 ? chosen[3] : -1);
                         return;
                     }
 
-                    long rest = 0;
+                    long soFar = lowKey;
                     for (int i = current + 1; i < end; i++)
                     {
-                        rest += minCosts[graph.recipeIngredients[i]];
+                        soFar += positionMinKeys[i];
                     }
-                    long soFar = ((long)cost * Scale) + priced + rest;
 
                     int ingredient = graph.recipeIngredients[current];
                     List<int> nodeLabels = finalLabels[ingredient];
@@ -1685,46 +3877,269 @@ namespace Yggdrasil.Main
                     {
                         count--;
                     }
+                    // A label of the result that has every slot there is, makes every label that is not cheaper pointless.
+                    int costLimit = Math.Min(fullCosts[result], MaxActions + 1);
                     for (int i = first; i < count; i++)
                     {
                         Work++;
                         int label = nodeLabels[i];
-                        if (keyLimit - soFar < labelKeys[label])
+                        int newCost;
+                        long newKey;
+                        TBits total;
+                        if (labelOptions[label] == OptionSource && tracked[ingredient])
                         {
-                            break;
+                            // A slot. What it is worth depends on the recipe, and in some recipes it is worth nothing.
+                            if (layout.PositionValues[current] == 0)
+                            {
+                                continue;
+                            }
+                            if (keyLimit - soFar < layout.PositionKeys[current])
+                            {
+                                Pruned = true;
+                                continue;
+                            }
+                            newCost = cost + layout.PositionCosts[current];
+                            newKey = lowKey + layout.PositionKeys[current];
+                            total = TBits.Add(profile, positionProfiles[current]);
                         }
-                        int newCost = cost + labelCosts[label];
-                        long newPriced = priced + labelKeys[label] - ((long)labelCosts[label] * Scale);
-                        UInt128 total = usage + labelUsages[label];
-                        if (!Within(total, limits) && !Saturate(ref total, ref newCost, ref newPriced))
+                        else
+                        {
+                            if (keyLimit - soFar < labelKeys[label])
+                            {
+                                Pruned = true;
+                                break;
+                            }
+                            newCost = cost + labelCosts[label];
+                            newKey = lowKey + labelKeys[label];
+                            total = TBits.Add(profile, labelProfiles[label]);
+                        }
+                        // More slots than the player has Monsters for can never all be filled, so the least valuable ones are forgotten.
+                        // The plan cannot exist if it has more slots that cannot be left empty than that.
+                        if (newCost >= costLimit || !TBits.Saturate(ref total, limits, guards, hard, layout.MaxWidth - 1))
                         {
                             continue;
                         }
                         chosen[current - start] = label;
-                        Combine(recipe, current + 1, position, newLabel, newCost, total, newPriced, keyLimit);
+                        Combine(recipe, current + 1, position, newLabel, newCost, total, newKey, keyLimit);
                     }
                 }
 
                 /// <summary>
-                /// Brings a usage that wants more than the player owns back within the limits, by making the extra Monsters instead of taking them. False if one of them cannot be made.
+                /// What a label is at an ingredient position: its cost, key and slots. False for a slot that is worth nothing at that position.
                 /// </summary>
-                private bool Saturate(ref UInt128 usage, ref int cost, ref long priced)
+                private bool Item(int position, int label, out int cost, out long key, out TBits profile)
                 {
-                    for (int field = 0; field < fieldCount; field++)
+                    if (IsSlot(label))
                     {
-                        int extra = Field(usage, field) - fieldCaps[field];
-                        if (extra > 0)
+                        cost = layout.PositionCosts[position];
+                        key = layout.PositionKeys[position];
+                        profile = positionProfiles[position];
+                        return layout.PositionValues[position] > 0;
+                    }
+                    cost = labelCosts[label];
+                    key = labelKeys[label];
+                    profile = labelProfiles[label];
+                    return true;
+                }
+
+                /// <summary>
+                /// Does what Combine does, for a recipe with 3 or 4 ingredients. Trying every combination of 4 labels is far too much work where the ingredients have hundreds of labels each,
+                /// and nearly all of those combinations are pointless. So the ingredients are split into two halves. The combinations of labels within a half are kept in a list,
+                /// without the ones that another combination of the same half makes pointless (see Dominates), and only what is in the lists of the two halves is combined.
+                /// Whatever a pointless half could be part of, the half that makes it pointless fits in its place.
+                ///
+                /// A new label is combined with everything that is there already. Where the Monster of the new label is an ingredient more than once, the new label is not "there" yet
+                /// at the positions that still get their turn, so that every combination is created exactly once.
+                /// </summary>
+                private void CombineHalves(int recipe, int position, int label, long keyLimit)
+                {
+                    int wide = wideRecipes[recipe];
+                    int place = Array.IndexOf(halfPositions, position, MaxIngredients * wide, MaxIngredients) - (MaxIngredients * wide);
+                    int half = place >> 1;
+                    int sibling = halfPositions[(MaxIngredients * wide) + (place ^ 1)];
+                    if (!Item(position, label, out int cost, out long key, out TBits profile))
+                    {
+                        return;
+                    }
+
+                    // The least that the rest of the recipe can cost.
+                    long rest = graph.recipeCosts[recipe];
+                    for (int i = 0; i < 2; i++)
+                    {
+                        int otherPosition = halfPositions[(MaxIngredients * wide) + (2 * (1 - half)) + i];
+                        rest += otherPosition < 0 ? 0 : positionMinKeys[otherPosition];
+                    }
+                    if (sibling < 0)
+                    {
+                        // This ingredient is a half on its own.
+                        if (keyLimit - rest < key)
                         {
-                            if (fieldReplaceCosts[field] == NoReplacement || (long)extra * fieldReplaceCosts[field] > MaxActions - cost)
+                            Pruned = true;
+                            return;
+                        }
+                        JoinHalves(recipe, half, new Half(cost, 0, key, profile, label, -1), label, position, keyLimit);
+                        return;
+                    }
+
+                    int costLimit = Math.Min(fullCosts[graph.recipeResults[recipe]], MaxActions + 1) - (graph.recipeCosts[recipe] / Scale);
+                    List<int> siblingLabels = finalLabels[graph.recipeIngredients[sibling]];
+                    int count = siblingLabels.Count;
+                    if (sibling > position && graph.recipeIngredients[sibling] == labelNodes[label])
+                    {
+                        count--;
+                    }
+                    for (int i = 0; i < count; i++)
+                    {
+                        Work++;
+                        int siblingLabel = siblingLabels[i];
+                        if (!Item(sibling, siblingLabel, out int siblingCost, out long siblingKey, out TBits total))
+                        {
+                            continue;
+                        }
+                        if (keyLimit - rest - key < siblingKey)
+                        {
+                            Pruned = true;
+                            if (IsSlot(siblingLabel))
                             {
-                                return false;
+                                continue;
                             }
-                            cost += extra * fieldReplaceCosts[field];
-                            priced -= (long)extra * fieldPrices[field];
-                            usage -= (UInt128)(ulong)extra << fieldShifts[field];
+                            break;
+                        }
+                        total = TBits.Add(total, profile);
+                        if (cost + siblingCost >= costLimit || !TBits.Saturate(ref total, limits, guards, hard, layout.MaxWidth - 1))
+                        {
+                            continue;
+                        }
+                        int filled = FilledCost(cost + siblingCost, total);
+                        Half entry = (place & 1) == 0 ? new Half(cost + siblingCost, filled, key + siblingKey, total, label, siblingLabel) : new Half(cost + siblingCost, filled, key + siblingKey, total, siblingLabel, label);
+                        if (AddHalf((2 * wide) + half, entry))
+                        {
+                            JoinHalves(recipe, half, entry, label, position, keyLimit);
                         }
                     }
+                }
+
+                /// <summary>
+                /// Adds a combination to the list of its half, unless one that is there makes it pointless. The ones that it makes pointless leave the list.
+                /// </summary>
+                private bool AddHalf(int index, Half entry)
+                {
+                    List<Half> list = halves[index] ??= [];
+                    // As in IsDominated: the ones that make others pointless move towards the front, and most pairs are ruled out by their two costs.
+                    int compared = 0;
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        Half item = list[i];
+                        if (item.Cost <= entry.Cost && item.Filled <= entry.Filled)
+                        {
+                            compared++;
+                            if (Dominates(item.Cost, item.Profile, entry.Cost, entry.Profile))
+                            {
+                                Work += compared + (i >> 3);
+                                list[i] = list[i / 2];
+                                list[i / 2] = item;
+                                return false;
+                            }
+                        }
+                    }
+                    for (int i = list.Count - 1; i >= 0; i--)
+                    {
+                        Half item = list[i];
+                        if (item.Cost >= entry.Cost && item.Filled >= entry.Filled)
+                        {
+                            compared++;
+                            if (Dominates(entry.Cost, entry.Profile, item.Cost, item.Profile))
+                            {
+                                list[i] = list[^1];
+                                list.RemoveAt(list.Count - 1);
+                            }
+                        }
+                    }
+                    Work += compared + (list.Count >> 2);
+                    list.Add(entry);
                     return true;
+                }
+
+                /// <summary>
+                /// Combines a new combination of one half of a recipe with everything in the other half, which creates candidates for labels of the recipe's result.
+                /// </summary>
+                private void JoinHalves(int recipe, int half, Half entry, int newLabel, int position, long keyLimit)
+                {
+                    int wide = wideRecipes[recipe];
+                    int start = graph.recipeIngredientStarts[recipe];
+                    int ingredients = graph.recipeIngredientStarts[recipe + 1] - start;
+                    int result = graph.recipeResults[recipe];
+                    int recipeCost = graph.recipeCosts[recipe] / Scale;
+                    int costLimit = Math.Min(fullCosts[result], MaxActions + 1) - recipeCost - entry.Cost;
+                    long limit = keyLimit - graph.recipeCosts[recipe] - entry.Key;
+                    int own = (MaxIngredients * wide) + (2 * half);
+                    int other = (MaxIngredients * wide) + (2 * (1 - half));
+                    chosen[halfPositions[own] - start] = entry.First;
+                    if (halfPositions[own + 1] >= 0)
+                    {
+                        chosen[halfPositions[own + 1] - start] = entry.Second;
+                    }
+
+                    if (halfPositions[other + 1] < 0)
+                    {
+                        // The other half is one ingredient: its labels are what there is to combine with.
+                        int single = halfPositions[other];
+                        List<int> labels = finalLabels[graph.recipeIngredients[single]];
+                        int count = labels.Count;
+                        if (single > position && graph.recipeIngredients[single] == labelNodes[newLabel])
+                        {
+                            count--;
+                        }
+                        for (int i = 0; i < count; i++)
+                        {
+                            Work++;
+                            if (!Item(single, labels[i], out int cost, out long key, out TBits total))
+                            {
+                                continue;
+                            }
+                            if (limit < key)
+                            {
+                                Pruned = true;
+                                if (IsSlot(labels[i]))
+                                {
+                                    continue;
+                                }
+                                break;
+                            }
+                            total = TBits.Add(total, entry.Profile);
+                            if (cost >= costLimit || !TBits.Saturate(ref total, limits, guards, hard, layout.MaxWidth - 1))
+                            {
+                                continue;
+                            }
+                            chosen[single - start] = labels[i];
+                            Queue(result, recipeCost + entry.Cost + cost, recipe, total, graph.recipeCosts[recipe] + entry.Key + key, chosen[0], chosen[1], chosen[2], ingredients > 3 ? chosen[3] : -1);
+                        }
+                        return;
+                    }
+
+                    List<Half>? list = halves[(2 * wide) + 1 - half];
+                    if (list == null)
+                    {
+                        return;
+                    }
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        Work++;
+                        Half otherEntry = list[i];
+                        if (limit < otherEntry.Key)
+                        {
+                            Pruned = true;
+                            continue;
+                        }
+                        TBits total = TBits.Add(otherEntry.Profile, entry.Profile);
+                        if (otherEntry.Cost >= costLimit || !TBits.Saturate(ref total, limits, guards, hard, layout.MaxWidth - 1))
+                        {
+                            continue;
+                        }
+                        chosen[halfPositions[other] - start] = otherEntry.First;
+                        chosen[halfPositions[other + 1] - start] = otherEntry.Second;
+                        Queue(result, recipeCost + entry.Cost + otherEntry.Cost, recipe, total, graph.recipeCosts[recipe] + entry.Key + otherEntry.Key, chosen[0], chosen[1], chosen[2], ingredients > 3 ? chosen[3] : -1);
+                    }
                 }
 
                 /// <summary>
@@ -1732,9 +4147,59 @@ namespace Yggdrasil.Main
                 /// </summary>
                 public void AddToPlan(int label, PlanTree plan, int planNode, int[] used)
                 {
-                    left = (int[])graph.nodeOwned.Clone();
+                    // The player's Monsters go into the most valuable slots.
+                    planSlots.Clear();
+                    CollectSlots(label);
+                    int[] order = new int[planSlots.Count];
+                    for (int i = 0; i < order.Length; i++)
+                    {
+                        order[i] = i;
+                    }
+                    Array.Sort(order, (a, b) => planSlots[a].Value != planSlots[b].Value ? planSlots[b].Value.CompareTo(planSlots[a].Value) : a.CompareTo(b));
+                    filled = new bool[planSlots.Count];
+                    int[] left = (int[])layout.NodeCaps.Clone();
+                    foreach (int slot in order)
+                    {
+                        if (left[planSlots[slot].Node] > 0)
+                        {
+                            left[planSlots[slot].Node]--;
+                            filled[slot] = true;
+                        }
+                    }
+                    nextSlot = 0;
                     AddLabelToPlan(label, plan, planNode, used);
                 }
+
+                /// <summary>
+                /// Lists the slots of a label's plan, in the order in which AddLabelToPlan gets to them.
+                /// </summary>
+                private void CollectSlots(int label)
+                {
+                    int option = labelOptions[label];
+                    if (option < 0)
+                    {
+                        return;
+                    }
+                    int start = graph.recipeIngredientStarts[option];
+                    int count = graph.recipeIngredientStarts[option + 1] - start;
+                    int childStart = labelChildStarts[label];
+                    for (int i = 0; i < count; i++)
+                    {
+                        if (IsSlot(labelChildren[childStart + i]))
+                        {
+                            planSlots.Add((graph.recipeIngredients[start + i], layout.PositionValues[start + i]));
+                        }
+                    }
+                    for (int i = 0; i < count; i++)
+                    {
+                        if (!IsSlot(labelChildren[childStart + i]))
+                        {
+                            CollectSlots(labelChildren[childStart + i]);
+                        }
+                    }
+                }
+
+                private bool IsSlot(int label) => labelOptions[label] == OptionSource && tracked[labelNodes[label]];
 
                 private void AddLabelToPlan(int label, PlanTree plan, int planNode, int[] used)
                 {
@@ -1742,61 +4207,109 @@ namespace Yggdrasil.Main
                     int option = labelOptions[label];
                     if (option == OptionSource)
                     {
-                        if (tracked[node] && left[node] == 0)
+                        used[node]++;
+                        plan.TakeFromInventory(planNode);
+                        return;
+                    }
+                    if (option == OptionAcquire)
+                    {
+                        plan.Acquire(planNode);
+                        return;
+                    }
+                    if (option == OptionScratch)
+                    {
+                        plan.ExpandFromScratch(planNode);
+                        return;
+                    }
+
+                    // The slots first. An empty slot turns the recipe into the one without that ingredient, or the ingredient is made some other way, whichever is cheaper.
+                    int start = graph.recipeIngredientStarts[option];
+                    int count = graph.recipeIngredientStarts[option + 1] - start;
+                    int childStart = labelChildStarts[label];
+                    Span<int> sources = stackalloc int[MaxIngredients];
+                    sources.Clear();
+                    int recipe = option;
+                    for (int i = 0; i < count; i++)
+                    {
+                        if (!IsSlot(labelChildren[childStart + i]))
                         {
-                            // The label wanted more than the player owns. The extra ones are made.
-                            AddReplacementToPlan(node, plan, planNode, used);
+                            continue;
+                        }
+                        if (filled[nextSlot++])
+                        {
+                            sources[i] = FromInventory;
+                            continue;
+                        }
+                        int ingredient = graph.recipeIngredients[start + i];
+                        int recipeStart = graph.recipeIngredientStarts[recipe];
+                        int target = graph.DropTarget(recipe, Array.IndexOf(graph.recipeIngredients, ingredient, recipeStart, graph.recipeIngredientStarts[recipe + 1] - recipeStart));
+                        long without = target == DropImpossible ? long.MaxValue : ((target == DropToScratch ? graph.nodeScratch[node] : graph.recipeCosts[target]) - graph.recipeCosts[recipe]) / Scale;
+                        if (without <= (layout.ReplaceCosts[ingredient] < Infinite ? layout.ReplaceCosts[ingredient] / Scale : int.MaxValue))
+                        {
+                            sources[i] = LeftOut;
+                            recipe = target;
                         }
                         else
                         {
-                            left[node]--;
-                            used[node]++;
-                            plan.TakeFromInventory(planNode);
+                            sources[i] = Made;
                         }
                     }
-                    else if (option == OptionAcquire)
-                    {
-                        plan.Acquire(planNode);
-                    }
-                    else if (option == OptionScratch)
+                    if (recipe == DropToScratch)
                     {
                         plan.ExpandFromScratch(planNode);
+                        return;
                     }
-                    else
+
+                    SolverIndex index = graph.index;
+                    int synthId = graph.recipeSynths[recipe];
+                    plan.Synthesize(planNode, synthId);
+                    Span<int> planChildren = stackalloc int[MaxIngredients];
+                    int taken = 0;
+                    for (int i = index.SynthIngredientStarts[synthId]; i < index.SynthIngredientStarts[synthId + 1]; i++)
                     {
-                        SolverIndex index = graph.index;
-                        int synthId = graph.recipeSynths[option];
-                        plan.Synthesize(planNode, synthId);
-                        int childStart = labelChildStarts[label];
-                        int childCount = graph.recipeIngredientStarts[option + 1] - graph.recipeIngredientStarts[option];
-                        int taken = 0;
-                        for (int i = index.SynthIngredientStarts[synthId]; i < index.SynthIngredientStarts[synthId + 1]; i++)
+                        int monster = index.SynthIngredients[i];
+                        int child = plan.Add(monster, planNode);
+                        if (graph.relaxedCosts[monster] >= graph.scratchCosts[monster])
                         {
-                            int monster = index.SynthIngredients[i];
-                            int child = plan.Add(monster, planNode);
-                            if (graph.relaxedCosts[monster] >= graph.scratchCosts[monster])
+                            plan.ExpandFromScratch(child);
+                            continue;
+                        }
+                        // The label's children are in the order of the recipe's ingredients, which need not be the order of the Synthesis' ingredients.
+                        for (int j = 0; j < count; j++)
+                        {
+                            if ((taken & (1 << j)) == 0 && sources[j] != LeftOut && graph.nodeMonsters[graph.recipeIngredients[start + j]] == monster)
                             {
-                                plan.ExpandFromScratch(child);
-                                continue;
+                                taken |= 1 << j;
+                                planChildren[j] = child;
+                                break;
                             }
-                            // The label's children are in the order of the recipe's ingredients, which need not be the order of the Synthesis' ingredients.
-                            for (int j = 0; j < childCount; j++)
-                            {
-                                int childLabel = labelChildren[childStart + j];
-                                if ((taken & (1 << j)) == 0 && graph.nodeMonsters[labelNodes[childLabel]] == monster)
-                                {
-                                    taken |= 1 << j;
-                                    AddLabelToPlan(childLabel, plan, child, used);
-                                    break;
-                                }
-                            }
+                        }
+                    }
+                    for (int j = 0; j < count; j++)
+                    {
+                        int ingredient = graph.recipeIngredients[start + j];
+                        if (sources[j] == FromInventory)
+                        {
+                            used[ingredient]++;
+                            plan.TakeFromInventory(planChildren[j]);
+                        }
+                        else if (sources[j] == Made)
+                        {
+                            AddReplacementToPlan(ingredient, plan, planChildren[j], used);
+                        }
+                        else if (sources[j] == FromLabel)
+                        {
+                            AddLabelToPlan(labelChildren[childStart + j], plan, planChildren[j], used);
                         }
                     }
                 }
 
+                /// <summary>
+                /// Writes the cheapest way to make a Monster without the tracked inventory into the plan tree.
+                /// </summary>
                 private void AddReplacementToPlan(int node, PlanTree plan, int planNode, int[] used)
                 {
-                    int option = replaceOptions[node];
+                    int option = layout.ReplaceOptions[node];
                     if (option == OptionSource)
                     {
                         used[node]++;
@@ -1837,7 +4350,7 @@ namespace Yggdrasil.Main
             /// </summary>
             private sealed class Frame
             {
-                public List<(long Bound, long Refund, int Option)> Options { get; } = [];
+                public List<(long Bound, long Refund, int Option, bool Exact)> Options { get; } = [];
                 public int Goal { get; set; }
                 public int Next { get; set; }
                 public int Applied { get; set; }

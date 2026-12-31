@@ -7,4 +7,9 @@
 		<EmbeddedResource Include="Data\**" />
 	</ItemGroup>
 
+	<ItemGroup>
+		<!-- The solver tests check each of the Solver's searches on its own, through an internal overload of SolveWithLimit. -->
+		<InternalsVisibleTo Include="Tests" />
+	</ItemGroup>
+
 </Project>
