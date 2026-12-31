@@ -41,6 +41,31 @@ namespace Yggdrasil.Main
             IsHardToScout = isHardToScout;
             Hardness = this.ComputeHardness();
 
+            // The Syntheses that use a Monster are in the order of their IDs, which is the order of their results: the ones that make the same Monster follow each other.
+            List<ushort> groupResults = [];
+            List<int> groupEnds = [];
+            UsedInGroupStarts = new int[monsterCount + 1];
+            for (int monster = 0; monster < monsterCount; monster++)
+            {
+                UsedInGroupStarts[monster] = groupResults.Count;
+                for (int i = usedInStarts[monster]; i < usedInStarts[monster + 1]; i++)
+                {
+                    ushort result = synthResults[usedIn[i]];
+                    if (i > usedInStarts[monster] && groupResults[^1] == result)
+                    {
+                        groupEnds[^1] = i + 1;
+                    }
+                    else
+                    {
+                        groupResults.Add(result);
+                        groupEnds.Add(i + 1);
+                    }
+                }
+            }
+            UsedInGroupStarts[monsterCount] = groupResults.Count;
+            UsedInGroupResults = groupResults.ToArray();
+            UsedInGroupEnds = groupEnds.ToArray();
+
             Lazy<(int[] Costs, int[] Synths)>[] scratchTables = new Lazy<(int[] Costs, int[] Synths)>[acquireKinds.Length];
             for (int level = 0; level < scratchTables.Length; level++)
             {
@@ -49,7 +74,16 @@ namespace Yggdrasil.Main
             }
             ScratchCosts = new LevelTable(scratchTables, synths: false);
             ScratchSynths = new LevelTable(scratchTables, synths: true);
+
+            partnerLimits = new Lazy<ushort[]>[acquireKinds.Length];
+            for (int level = 0; level < partnerLimits.Length; level++)
+            {
+                int tableLevel = level;
+                partnerLimits[level] = new Lazy<ushort[]>(() => this.ComputePartnerLimits(ScratchCosts[tableLevel]));
+            }
         }
+
+        private readonly Lazy<ushort[]>[] partnerLimits;
 
         /// <summary>
         /// The number of Monsters.
@@ -93,6 +127,22 @@ namespace Yggdrasil.Main
         public int[] UsedIn { get; }
 
         /// <summary>
+        /// The Syntheses that consume a Monster m, in groups that make the same Monster: the groups of m are UsedInGroupStarts[m] .. UsedInGroupStarts[m + 1].
+        /// A search that goes from ingredients to results can skip a whole group whose result it has no use for, which is most of them.
+        /// </summary>
+        public int[] UsedInGroupStarts { get; }
+
+        /// <summary>
+        /// Given a group, the Monster that its Syntheses make.
+        /// </summary>
+        public ushort[] UsedInGroupResults { get; }
+
+        /// <summary>
+        /// Given a group, where it ends in UsedIn. It starts where the group before it ends, and the first group of a Monster m at UsedInStarts[m].
+        /// </summary>
+        public int[] UsedInGroupEnds { get; }
+
+        /// <summary>
         /// Given a Monster ID m, the Syntheses that produce it are ProducedBy[ProducedByStarts[m] .. ProducedByStarts[m + 1]].
         /// </summary>
         public int[] ProducedByStarts { get; }
@@ -130,6 +180,12 @@ namespace Yggdrasil.Main
         /// [progress level][Monster ID]: the Synthesis that the cheapest from-scratch plan ends with, or NoSynthesis if the Monster is acquired directly (or is unobtainable).
         /// </summary>
         public LevelTable ScratchSynths { get; }
+
+        /// <summary>
+        /// [progress level]: for every ingredient of every 2 ingredient Synthesis (in the positions of SynthIngredients), what the Solver needs to know about the other Syntheses
+        /// that make the same Monster with the same partner. See SolverIndexUtils.ComputePartnerLimits. Like the from-scratch costs, a level's table is made when it is first asked for.
+        /// </summary>
+        internal ushort[] GetPartnerLimits(int level) => partnerLimits[level].Value;
 
         /// <summary>
         /// True if the Monster can be acquired at the progress level, and doing so is a hard acquisition: scouting a Monster that is hard to scout, hatching an egg, or obtaining it by special means.
@@ -667,6 +723,89 @@ namespace Yggdrasil.Main
                 }
             }
             return hardness;
+        }
+
+        // How a partner limit is packed: the cost in the upper bits, and two flags.
+        internal const int PartnerCostShift = 2;
+        internal const int PartnerCostCap = (1 << (16 - PartnerCostShift)) - 1;
+        internal const int PartnerTied = 1;
+        internal const int PartnerFirstTied = 2;
+
+        /// <summary>
+        /// For the Solver's reduced graph. Take a 2 ingredient Synthesis of a Monster out of X and Y. If Y can also be combined with a Monster that costs no more to make from scratch
+        /// than X costs at the least, then that other Synthesis is always at least as good, and this one can be left out (see ReducedSearch). So what matters about X here is
+        /// how it compares to the cheapest partner that Y has among the Syntheses of the same result. That does not depend on the inventory, so it is worked out once per progress level:
+        /// - the from-scratch cost of Y's cheapest partner (PartnerCostCap stands for that much or more, or for none that can be made),
+        /// - PartnerTied: X is one of the partners that cost exactly that,
+        /// - PartnerFirstTied: of those, X is the one with the lowest ID.
+        /// The result has this for X in the position of X in SynthIngredients, and for Y in the position of Y. The positions of grandparent Syntheses are not used.
+        /// </summary>
+        internal static ushort[] ComputePartnerLimits(this SolverIndex index, int[] scratchCosts)
+        {
+            ushort[] limits = new ushort[index.SynthIngredients.Length];
+            int monsterCount = index.MonsterCount;
+            // Per Monster, as the partner-taking side of the Syntheses of one result: the lowest from-scratch cost among its partners, and the lowest ID among the partners that cost that.
+            int[] lowest = new int[monsterCount];
+            int[] first = new int[monsterCount];
+            int[] stamps = new int[monsterCount];
+
+            for (int result = 0; result < monsterCount; result++)
+            {
+                int start = index.ProducedByStarts[result];
+                int end = index.ProducedByStarts[result + 1];
+                int stamp = result + 1;
+
+                void Note(int monster, int partner)
+                {
+                    int cost = scratchCosts[partner];
+                    if (stamps[monster] != stamp || cost < lowest[monster])
+                    {
+                        stamps[monster] = stamp;
+                        lowest[monster] = cost;
+                        first[monster] = partner;
+                    }
+                    else if (cost == lowest[monster] && partner < first[monster])
+                    {
+                        first[monster] = partner;
+                    }
+                }
+
+                ushort Pack(int monster, int partner)
+                {
+                    int limit = Math.Min(lowest[monster], PartnerCostCap) << PartnerCostShift;
+                    if (scratchCosts[partner] == lowest[monster])
+                    {
+                        limit |= PartnerTied | (first[monster] == partner ? PartnerFirstTied : 0);
+                    }
+                    return (ushort)limit;
+                }
+
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    for (int i = start; i < end; i++)
+                    {
+                        int synthId = index.ProducedBy[i];
+                        int at = index.SynthIngredientStarts[synthId];
+                        if (index.SynthIngredientStarts[synthId + 1] - at != 2)
+                        {
+                            continue;
+                        }
+                        int x = index.SynthIngredients[at];
+                        int y = index.SynthIngredients[at + 1];
+                        if (pass == 0)
+                        {
+                            Note(y, x);
+                            Note(x, y);
+                        }
+                        else
+                        {
+                            limits[at] = Pack(y, x);
+                            limits[at + 1] = Pack(x, y);
+                        }
+                    }
+                }
+            }
+            return limits;
         }
 
         /// <summary>

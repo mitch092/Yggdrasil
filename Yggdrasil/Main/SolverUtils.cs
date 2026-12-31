@@ -80,7 +80,8 @@ namespace Yggdrasil.Main
         /// An example of this: Metal King Slime cannot be made at the start of the game, as Metal Slimes cannot be scouted at progressLevel 0. However, Metal Slimes can be scouted at later progressLevels.
         ///
         /// The list is always the shortest possible one: this is SolveWithLimit without a search limit.
-        /// Most inputs take well under a millisecond. The slowest ones take a few tenths of a second: those have a large inventory in which many different Monsters are each wanted more often than the player owns them.
+        /// Most inputs take well under a tenth of a millisecond. The slow ones take tenths of a second, and a very few more than a second: those have a large inventory
+        /// in which many different Monsters are each wanted more often than the player owns them, and a plan of hundreds of actions.
         /// A caller that would rather have a good plan after a bounded amount of work than the shortest plan after an unknown amount can call SolveWithLimit.
         /// </summary>
         /// <param name="gameData">A record containing pre-computed data structures designed to make this Solve method fast.</param>
@@ -104,19 +105,21 @@ namespace Yggdrasil.Main
         /// How it works:
         /// A plan is a tree. The target is the root, every Monster in the tree is either taken from the inventory (free), acquired (1 action), or synthesized (1 action plus its ingredients).
         /// 1. With an empty inventory every ingredient has to be made separately, so each Monster has one cheapest cost. Those are precomputed per progress level (SolverIndex.ScratchCosts).
-        /// 2. Pretending that every owned Monster is available in unlimited supply gives a lower bound on the real cost. If that bound equals the from-scratch cost, the inventory cannot help and the from-scratch plan is returned.
+        /// 2. The plan to beat, where the target can be made from scratch, is the from-scratch plan with the player's own Monsters taken out of it wherever the plan comes to one (the "preferred" plan of step 5).
+        ///    Pretending that every owned Monster is available in unlimited supply gives a lower bound on the real cost. If the plan to beat costs no more than that, it is returned:
+        ///    that is always so where the inventory cannot help.
         /// 3. Otherwise only the part of the synthesis graph where the inventory can matter is kept (ReducedSearch).
-        ///    The lower bound is tightened by putting a price on the owned Monsters that are in short supply (ReducedSearch.TunePrices), and a greedy search finds a first plan (ReducedSearch.Dive).
+        ///    The lower bound is tightened by putting a price on the owned Monsters that are in short supply (ReducedSearch.TunePrices), and a greedy search looks for a better plan (ReducedSearch.Dive).
         /// 4. While the best plan costs more than the lower bound, searches close the gap. First a narrow label search (ReducedSearch.Improve), which is fast and usually finds the shortest plan, or one close to it.
         ///    Then two exact searches take turns, until one of them has proven which plan is the shortest:
         ///    - The label search (ReducedSearch.Improve again, keeping more and more labels until it leaves nothing out) looks for a plan of at most "goal" actions, where the goal starts at the lower bound:
         ///      a search that finds nothing proves that every plan costs more than the goal, and the first search that finds a plan has found the shortest one.
         ///      It is fast when few different owned Monsters are in short supply, and hopeless when dozens are.
-        ///    - The count search (ReducedSearch.Branch) is a branch and bound on how often each recipe is used, with a linear program for its bounds.
-        ///      It hardly notices how many owned Monsters are in short supply, but it can take long over a small input that the label search finishes at once.
+        ///    - The count search (ReducedSearch.Branch) is a branch and bound on how often each recipe is used, with a linear program for its bounds, and with cuts for where that program
+        ///      gets by on half a recipe. It hardly notices how many owned Monsters are in short supply, but it can take long over a small input that the label search finishes at once.
         ///    A turn is an amount of work that doubles every round, so together they take at most a few times as long as the faster one would have taken alone.
-        /// 5. If the from-scratch plan, with the player's own Monsters taken out of it wherever the plan comes to one, is as short as the best plan, then it is the plan that is returned.
-        ///    The actions of the plan are then put in order (PlanTree.ToActions).
+        ///    A better plan leaves less to search. If it rules out recipes of the reduced graph, the graph is built again without them and the searches start over on it. If not, they go on where they are.
+        /// 5. If the preferred plan is as short as the best plan, then it is the plan that is returned. The actions of the plan are then put in order (PlanTree.ToActions).
         ///
         /// Steps 1 to 4 decide how long the list is, and step 5 which list of that length it is and in what order. Step 5 is there for a caller that solves again
         /// after the player has done the first action of the list, like the web app: the answer is then the rest of the list, in the same order, for every list
@@ -181,9 +184,16 @@ namespace Yggdrasil.Main
             WideLabels,
 
             /// <summary>
-            /// The count search only, and without the steps that look for a first plan before it.
+            /// The count search only, and without the steps that look for a first plan before it. Its runs are as short as they can be: it starts over at every dead end
+            /// (see ReducedSearch.CountSearch). Normally a run only ends after several, which few searches ever come to.
             /// </summary>
             Counts,
+
+            /// <summary>
+            /// Like Counts, and with every cut that the count search can make at the top of its search, kept whether it helps or not.
+            /// Normally it only makes cuts when a proof is all that is missing, and takes back the ones that do not help, so few searches ever have any.
+            /// </summary>
+            Cuts,
         }
 
         /// <summary>
@@ -259,9 +269,10 @@ namespace Yggdrasil.Main
                 return new Solution([], true);
             }
 
-            // The from-scratch plan is the plan to beat. A null plan means "use the from-scratch plan".
-            int bestCost = scratchCosts[target];
-            PlanTree? bestPlan = null;
+            // The preferred plan is the plan to beat: a search only has to look for plans that are shorter. It is never longer than the from-scratch plan,
+            // and with Monsters of that plan in the inventory it is shorter, which leaves the searches less to look at.
+            int bestCost = preferredCost;
+            PlanTree? bestPlan = preferredPlan;
             int lowerBound = relaxedCosts[target];
 
             // True as long as there is something to search for: a plan that is shorter than the best one so far may exist.
@@ -275,14 +286,16 @@ namespace Yggdrasil.Main
                 bool[] trackedMonsters = new bool[monsterCount];
                 int[] monsterPrices = new int[monsterCount];
                 int packedBits = exactSearch == ExactSearch.WideLabels ? 0 : PackedLabelBits;
-                bool useCounts = exactSearch is ExactSearch.Both or ExactSearch.Counts;
+                bool useCounts = exactSearch is ExactSearch.Both or ExactSearch.Counts or ExactSearch.Cuts;
+                bool countsOnly = exactSearch is ExactSearch.Counts or ExactSearch.Cuts;
                 long limitLeft = searchLimit;
                 ReducedSearch search = new(gameData, level, owned, relaxedCosts, target, bestCost, packedBits, trackedMonsters, monsterPrices);
 
                 // A turn of the count search, of at most maxWork search steps. Returns true if it found a better plan.
-                bool CountTurn(long maxWork)
+                // With throughTop, what the search does at its top is not cut short by the end of the turn, only by the search limit (see CountSearch.Run).
+                bool CountTurn(long maxWork, bool throughTop)
                 {
-                    bool better = search.Branch(bestCost, Math.Min(limitLeft, maxWork), lowerBound);
+                    bool better = search.Branch(bestCost, Math.Min(limitLeft, maxWork), lowerBound, throughTop ? limitLeft : Math.Min(limitLeft, maxWork), exactSearch);
                     limitLeft -= Math.Min(limitLeft, search.Work);
                     // The count search's bound holds for the plans that cost less than the plan it set out to beat.
                     int countBound = (int)Math.Min(search.CountBound, bestCost);
@@ -296,9 +309,9 @@ namespace Yggdrasil.Main
                 }
 
                 // Only the tests ask for this: the count search on its own, with no plan to start from. Its first turns are a single step long, which also checks that it goes on correctly from wherever a turn ends.
-                for (long turn = 1; exactSearch == ExactSearch.Counts && Open() && limitLeft > 0 && !search.CountFailed; turn = turn > long.MaxValue / 2 ? long.MaxValue : turn * 2)
+                for (long turn = 1; countsOnly && Open() && limitLeft > 0 && !search.CountFailed; turn = turn > long.MaxValue / 2 ? long.MaxValue : turn * 2)
                 {
-                    CountTurn(turn);
+                    CountTurn(turn, false);
                 }
 
                 if (Open())
@@ -316,7 +329,7 @@ namespace Yggdrasil.Main
                     }
                 }
 
-                int builtFor = scratchCosts[target];
+                int builtFor = preferredCost;
                 bool narrowed = false;
                 int step = 1;
                 long previousWork = 0;
@@ -331,13 +344,17 @@ namespace Yggdrasil.Main
                 {
                     if (builtFor != bestCost)
                     {
-                        // There is a better plan to beat than the one that the reduced graph was built for. The graph for it is smaller, and its prices give a bound that is at least as good.
+                        // There is a better plan to beat than the one that the reduced graph was built for. If the graph for it is smaller, the searches start over on that one,
+                        // and its prices give a bound that is at least as good. If it is the same graph, they go on where they are.
                         builtFor = bestCost;
-                        search = new ReducedSearch(gameData, level, owned, relaxedCosts, target, bestCost, packedBits, trackedMonsters, monsterPrices);
-                        lowerBound = Math.Max(lowerBound, search.TunePrices(bestCost, false));
-                        width = FirstLabelsPerNode;
-                        goalWork = 0;
-                        continue;
+                        if (search.Shrinks(bestCost))
+                        {
+                            search = new ReducedSearch(gameData, level, owned, relaxedCosts, target, bestCost, packedBits, trackedMonsters, monsterPrices);
+                            lowerBound = Math.Max(lowerBound, search.TunePrices(bestCost, false));
+                            width = FirstLabelsPerNode;
+                            goalWork = 0;
+                            continue;
+                        }
                     }
 
                     // The label search leaves a search whose labels do not fit in a packed value to the count search (see PackedLabelBits), as long as there is a count search to leave it to.
@@ -373,9 +390,9 @@ namespace Yggdrasil.Main
                     // A turn is an amount of work, which doubles every round. So the total work is never much more than a few times that of the faster search.
                     if (counting && (countTurn || !labelsFit))
                     {
-                        if (!CountTurn(slice))
+                        if (!CountTurn(slice, true))
                         {
-                            // The turn is over. (A turn in which the count search finds a better plan is not: the graph is rebuilt for that plan, and the count search starts over on it.)
+                            // The turn is over. (A turn in which the count search finds a better plan is not: the search goes on from that plan, on this graph or on the smaller one that is built for it.)
                             countTurn = false;
                             slice = slice > long.MaxValue / SliceFactor ? long.MaxValue : slice * SliceFactor;
                             turnLeft = slice;
@@ -464,30 +481,39 @@ namespace Yggdrasil.Main
                 }
             }
 
+            int[] usedIn = index.UsedIn;
+            int[] groupEnds = index.UsedInGroupEnds;
+            ushort[] groupResults = index.UsedInGroupResults;
+            int[] ingredientStarts = index.SynthIngredientStarts;
+            ushort[] ingredients = index.SynthIngredients;
             while (queue.TryDequeue(out int monster, out int cost))
             {
                 if (cost != costs[monster])
                 {
                     continue;
                 }
-                for (int i = index.UsedInStarts[monster]; i < index.UsedInStarts[monster + 1]; i++)
+                // The Syntheses that use the Monster, one result at a time. A result that is no dearer than this Monster plus the Synthesis itself cannot get cheaper by any of them,
+                // and that is most results: all their Syntheses are skipped at once.
+                int next = index.UsedInStarts[monster];
+                for (int group = index.UsedInGroupStarts[monster]; group < index.UsedInGroupStarts[monster + 1]; group++)
                 {
-                    int synthId = index.UsedIn[i];
-                    int result = index.SynthResults[synthId];
-                    if (costs[result] <= cost + 1)
+                    int end = groupEnds[group];
+                    int result = groupResults[group];
+                    for (int i = next; i < end && costs[result] > cost + 1; i++)
                     {
-                        continue;
+                        int synthId = usedIn[i];
+                        long sum = 1;
+                        for (int j = ingredientStarts[synthId]; j < ingredientStarts[synthId + 1]; j++)
+                        {
+                            sum += costs[ingredients[j]];
+                        }
+                        if (sum < costs[result])
+                        {
+                            costs[result] = (int)sum;
+                            queue.Enqueue(result, (int)sum);
+                        }
                     }
-                    long sum = 1;
-                    for (int j = index.SynthIngredientStarts[synthId]; j < index.SynthIngredientStarts[synthId + 1]; j++)
-                    {
-                        sum += costs[index.SynthIngredients[j]];
-                    }
-                    if (sum < costs[result])
-                    {
-                        costs[result] = (int)sum;
-                        queue.Enqueue(result, (int)sum);
-                    }
+                    next = end;
                 }
             }
             return costs;
@@ -944,6 +970,17 @@ namespace Yggdrasil.Main
             // True if the cost to beat kept a Synthesis out of the graph.
             private readonly bool costPruned;
 
+            // The most that any plan through a recipe of the graph is certain to cost at least, over all recipes: see Shrinks.
+            private readonly long tightest;
+
+            /// <summary>
+            /// True if a graph that is built for this cost to beat would be smaller than this one, which was built for a higher one.
+            /// A recipe is left out of a graph if no plan through it can cost less than the cost to beat. Every recipe here is one that a plan of less than "tightest" + 1 actions could go through,
+            /// so for a cost to beat above that nothing more is left out: the graph would be built the same way, step for step.
+            /// </summary>
+            public bool Shrinks(int costToBeat) => costToBeat <= tightest;
+
+
             public long Work { get; private set; }
             /// <summary>
             /// The number of bits that the labels of the last label search needed. See SlotLayout.
@@ -988,11 +1025,15 @@ namespace Yggdrasil.Main
                 List<int> ingredientStarts = [0];
                 List<int> ingredients = [];
                 Dictionary<ulong, int> candidateByKey = [];
-                // Per Monster the partner that was found for it, valid while the stamp is the number of the node that is being expanded.
-                int[] bestPartners = new int[index.MonsterCount];
-                int[] partnerStamps = new int[index.MonsterCount];
                 List<(int Synth, int Fixed, int Lower)> candidates = [];
-                Span<int> reducible = stackalloc int[MaxIngredients];
+                List<(int Synth, int WaitsFor)> survivors = [];
+                bool anyPruned = false;
+                // Per Monster: the number of the node that is being expanded, if one of its cheapest partners from scratch is cheaper still with the inventory.
+                int[] cheaperTies = new int[index.MonsterCount];
+                ushort[] partnerLimits = index.GetPartnerLimits(level);
+                int[] producedBy = index.ProducedBy;
+                int[] ingredientStartsOfSynths = index.SynthIngredientStarts;
+                ushort[] ingredientsOfSynths = index.SynthIngredients;
 
                 void Reach(int monster, int context)
                 {
@@ -1029,51 +1070,27 @@ namespace Yggdrasil.Main
                     {
                         candidates.Clear();
                         candidateByKey.Clear();
-
-                        // For every ingredient of a 2 ingredient Synthesis of this Monster, the partner that is cheapest to make from scratch. Found when the first Synthesis needs it.
+                        survivors.Clear();
                         int stamp = node + 1;
-                        bool partnersKnown = false;
-                        void Partner(int ingredient, int partner)
-                        {
-                            if (partnerStamps[ingredient] != stamp)
-                            {
-                                partnerStamps[ingredient] = stamp;
-                                bestPartners[ingredient] = partner;
-                                return;
-                            }
-                            int best = bestPartners[ingredient];
-                            int difference = scratchCosts[partner] - scratchCosts[best];
-                            if (difference == 0)
-                            {
-                                difference = relaxedCosts[partner] - relaxedCosts[best];
-                            }
-                            if (difference < 0 || (difference == 0 && partner < best))
-                            {
-                                bestPartners[ingredient] = partner;
-                            }
-                        }
-                        // An ingredient that is not owned always has to be made, which costs at least its relaxed cost.
-                        // If its partner can also be combined with a Monster that costs no more than that from scratch, the Synthesis can never be the better choice.
-                        bool Dominated(int ingredient, int partner) =>
-                            owned[ingredient] == 0 && bestPartners[partner] != ingredient && scratchCosts[bestPartners[partner]] <= relaxedCosts[ingredient];
+                        int firstSynth = index.ProducedByStarts[monster];
+                        int endSynth = index.ProducedByStarts[monster + 1];
 
-                        for (int i = index.ProducedByStarts[monster]; i < index.ProducedByStarts[monster + 1]; i++)
+                        // Adds a Synthesis of this Monster to the candidates. Of the Syntheses with the same reducible ingredients the one with the lowest fixed cost stays, and of those the first.
+                        void Consider(int synthId)
                         {
-                            int synthId = index.ProducedBy[i];
-                            int firstIngredient = index.SynthIngredientStarts[synthId];
-                            int endIngredient = index.SynthIngredientStarts[synthId + 1];
+                            int firstIngredient = ingredientStartsOfSynths[synthId];
+                            int endIngredient = ingredientStartsOfSynths[synthId + 1];
+                            Span<int> reducible = stackalloc int[MaxIngredients];
                             long lower = 1;
                             long fixedCost = 1;
                             int count = 0;
-                            bool usable = true;
                             for (int j = firstIngredient; j < endIngredient; j++)
                             {
-                                int ingredient = index.SynthIngredients[j];
+                                int ingredient = ingredientsOfSynths[j];
                                 int relaxed = relaxedCosts[ingredient];
                                 if (relaxed == Unobtainable)
                                 {
-                                    usable = false;
-                                    break;
+                                    return;
                                 }
                                 lower += relaxed;
                                 if (relaxed < scratchCosts[ingredient])
@@ -1086,35 +1103,14 @@ namespace Yggdrasil.Main
                                 }
                             }
                             // A Synthesis without reducible ingredients is never cheaper than the node's from-scratch plan, which is always an option.
-                            if (!usable || count == 0 || lower >= MaxActions)
+                            if (count == 0 || lower >= MaxActions)
                             {
-                                continue;
-                            }
-                            if (endIngredient - firstIngredient == 2)
-                            {
-                                if (!partnersKnown)
-                                {
-                                    partnersKnown = true;
-                                    for (int k = index.ProducedByStarts[monster]; k < index.ProducedByStarts[monster + 1]; k++)
-                                    {
-                                        int first = index.SynthIngredientStarts[index.ProducedBy[k]];
-                                        if (index.SynthIngredientStarts[index.ProducedBy[k] + 1] - first == 2)
-                                        {
-                                            Partner(index.SynthIngredients[first], index.SynthIngredients[first + 1]);
-                                            Partner(index.SynthIngredients[first + 1], index.SynthIngredients[first]);
-                                        }
-                                    }
-                                }
-                                if (Dominated(index.SynthIngredients[firstIngredient], index.SynthIngredients[firstIngredient + 1])
-                                    || Dominated(index.SynthIngredients[firstIngredient + 1], index.SynthIngredients[firstIngredient]))
-                                {
-                                    continue;
-                                }
+                                return;
                             }
                             if (costToBeat != Unobtainable && context + lower >= costToBeat)
                             {
-                                costPruned = true;
-                                continue;
+                                anyPruned = true;
+                                return;
                             }
                             ulong key = 0;
                             reducible[..count].Sort();
@@ -1133,8 +1129,104 @@ namespace Yggdrasil.Main
                             }
                         }
 
+                        // The 2 ingredient Syntheses, which are most of them: a Monster that any two members of two families make has hundreds. Nearly all of them can be left out.
+                        //
+                        // Take one out of X and Y. X is not owned, so it has to be made, which costs at least its relaxed cost. If Y can also be combined with a Monster
+                        // that costs no more than that from scratch, the Synthesis with that Monster is always at least as good: this one can never be the better choice.
+                        // The partner of Y to compare with is its best one: the cheapest from scratch, of those the one that is cheapest with the inventory, and of those the one with the lowest ID.
+                        // How X compares to the cheapest partners from scratch is known beforehand (SolverIndexUtils.ComputePartnerLimits). Only one case depends on the inventory:
+                        // X is one of those partners, and the inventory does not make it cheaper. Then it is the best partner, and the Synthesis stays, only if it has the lowest ID of them
+                        // and the inventory makes none of the others cheaper. Whether it does shows as the other Syntheses with Y come by, so those Syntheses wait until the end.
+                        int at = firstSynth;
+                        for (; at < endSynth; at++)
+                        {
+                            int synthId = producedBy[at];
+                            int position = ingredientStartsOfSynths[synthId];
+                            if (ingredientStartsOfSynths[synthId + 1] - position != 2)
+                            {
+                                // The grandparent Syntheses of a Monster come after its 2 ingredient ones.
+                                break;
+                            }
+                            int x = ingredientsOfSynths[position];
+                            int y = ingredientsOfSynths[position + 1];
+                            int relaxedX = relaxedCosts[x];
+                            int relaxedY = relaxedCosts[y];
+                            if (relaxedX == Unobtainable || relaxedY == Unobtainable)
+                            {
+                                continue;
+                            }
+                            bool reducibleX = relaxedX < scratchCosts[x];
+                            bool reducibleY = relaxedY < scratchCosts[y];
+                            int limitX = partnerLimits[position];
+                            int limitY = partnerLimits[position + 1];
+                            if (reducibleX && (limitX & PartnerTied) != 0)
+                            {
+                                cheaperTies[y] = stamp;
+                            }
+                            if (reducibleY && (limitY & PartnerTied) != 0)
+                            {
+                                cheaperTies[x] = stamp;
+                            }
+                            if ((!reducibleX && !reducibleY) || 1L + relaxedX + relaxedY >= MaxActions)
+                            {
+                                continue;
+                            }
+                            int waitsFor = -1;
+                            if (owned[x] == 0)
+                            {
+                                if ((limitX & PartnerTied) == 0)
+                                {
+                                    int cost = limitX >> PartnerCostShift;
+                                    if (cost < PartnerCostCap && cost <= relaxedX)
+                                    {
+                                        continue;
+                                    }
+                                }
+                                else if (!reducibleX)
+                                {
+                                    if ((limitX & PartnerFirstTied) == 0)
+                                    {
+                                        continue;
+                                    }
+                                    waitsFor = y;
+                                }
+                            }
+                            if (owned[y] == 0)
+                            {
+                                if ((limitY & PartnerTied) == 0)
+                                {
+                                    int cost = limitY >> PartnerCostShift;
+                                    if (cost < PartnerCostCap && cost <= relaxedY)
+                                    {
+                                        continue;
+                                    }
+                                }
+                                else if (!reducibleY)
+                                {
+                                    if ((limitY & PartnerFirstTied) == 0)
+                                    {
+                                        continue;
+                                    }
+                                    waitsFor = x;
+                                }
+                            }
+                            survivors.Add((synthId, waitsFor));
+                        }
+                        foreach ((int synthId, int waitsFor) in survivors)
+                        {
+                            if (waitsFor < 0 || cheaperTies[waitsFor] != stamp)
+                            {
+                                Consider(synthId);
+                            }
+                        }
+                        for (; at < endSynth; at++)
+                        {
+                            Consider(producedBy[at]);
+                        }
+
                         foreach ((int synthId, int fixedCost, int lower) in candidates)
                         {
+                            tightest = Math.Max(tightest, (long)context + lower);
                             results.Add(node);
                             synths.Add(synthId);
                             fixedCosts.Add(fixedCost * Scale);
@@ -1153,6 +1245,7 @@ namespace Yggdrasil.Main
                     ends[node] = results.Count;
                 }
 
+                costPruned = anyPruned;
                 nodeCount = monsters.Count;
                 nodeMonsters = monsters.ToArray();
                 nodeRecipeStarts = starts.ToArray();
@@ -1901,17 +1994,20 @@ namespace Yggdrasil.Main
 
             /// <summary>
             /// Looks for a plan that costs less than costToBeat actions with the count search: branch and bound on how often each recipe is used. Returns true if it found one (BestCost and BestPlan are then set).
-            /// It does at most about maxWork steps, and the next call goes on where this one stopped. The cost to beat of a later call may only be lower than what this search itself has found.
+            /// It does at most about maxWork steps, or topWork steps while it is at the top of its search (see CountSearch.Run), and the next call goes on where this one stopped.
+            /// The cost to beat of a later call is never higher than that of the call before. It can be lower than what this search itself has found, when another search has found a better plan in the meantime.
             /// If Complete is true afterwards, the plan it found is the cheapest plan there is, and finding none means there is none.
+            /// The mode is for the tests (see ExactSearch), and only counts on the first call.
             /// </summary>
-            public bool Branch(int costToBeat, long maxWork, int goodEnough)
+            public bool Branch(int costToBeat, long maxWork, int goodEnough, long topWork, ExactSearch mode)
             {
                 BestCost = costToBeat;
                 BestPlan = null;
                 Pruned = true;
-                countSearch ??= new CountSearch(this, costToBeat);
+                countSearch ??= new CountSearch(this, costToBeat, everyCut: mode == ExactSearch.Cuts, shortRuns: mode is ExactSearch.Counts or ExactSearch.Cuts);
+                countSearch.Beat(costToBeat);
                 long before = countSearch.Work;
-                PlanTree? plan = countSearch.Run(goodEnough, maxWork >= long.MaxValue - before ? long.MaxValue : before + maxWork);
+                PlanTree? plan = countSearch.Run(goodEnough, maxWork >= long.MaxValue - before ? long.MaxValue : before + maxWork, topWork >= long.MaxValue - before ? long.MaxValue : before + topWork);
                 Work = countSearch.Work - before;
                 Complete = countSearch.Done;
                 CountFailed = countSearch.Failed;
@@ -1934,17 +2030,54 @@ namespace Yggdrasil.Main
             /// Each step solves the program without that last demand, within the bounds on the values that the branches so far have set. If there is no solution, or if it costs more than the goal,
             /// nothing within those bounds is of use. If all values are whole numbers, it is a plan. Otherwise one value that is not whole, say 1.5, is branched on:
             /// the solutions where it is 2 or more are searched, and those where it is 1 or less.
+            ///
+            /// The goal goes down whenever a plan is found, here or by the other search (Beat). The search then goes back to its top (StartOver): what the lower goal rules out there
+            /// is far more than what the search has done below it.
+            ///
+            /// Runs. Which value to branch on, and which side to search first, is a guess, and the first guesses decide everything: where the program's cost is the goal already,
+            /// a plan is usually a few dozen right guesses away, and after a wrong one at the start there is none to be found below it, which the search only learns by trying all of it.
+            /// That can be more than it ever gets through. So the search is done in runs. A run that has come to its share of dead ends is given up, and the next one starts at the top again
+            /// and decides differently wherever there was nothing to choose between two values (CountProgram.Fractional). The shares follow Luby's sequence (RunLength), in which runs of every length
+            /// keep coming back: most runs are short, so that a bad start costs little, and now and then one is longer than any before it, so that a search that has to try everything,
+            /// because there is no plan to be found, gets to the end of it.
+            ///
+            /// Cuts. The program can cost less than any plan does, because it can use half a recipe where a plan cannot: a recipe that takes two of a Monster of which the player has one left over
+            /// is used half a time, at half its cost. A search for a plan is not held up by that, but a proof that there is no cheaper one is, because branching takes those halves away one at a time
+            /// and there can be more of them than it ever gets through. A cut takes away many at once (CountProgram.AddCuts). Cuts are not free either: each is a row that makes every step slower,
+            /// and in most searches the program's cost is what the best plan costs, so that there is nothing for them to do. So they are only made at the top of the search, and only when a proof is
+            /// what is missing: after a plan has been found, or when the bound is within CutGap of the goal. A round of cuts that does not raise the cost of the program's solution is taken back,
+            /// and ends the cutting until the goal goes down again, or until a run begins that is longer than every run before it.
+            ///
+            /// For the tests: with everyCut, every round is made and kept, so that the cuts themselves are what is checked, and with shortRuns a run ends at its first dead end.
             /// </summary>
             private sealed class CountSearch
             {
                 private readonly CountProgram program;
                 private readonly List<(int Column, long Low, long High, long Split, bool UpFirst, bool Second)> stack = [];
                 private readonly long[] counts;
+                // The cuts: at most this many rounds each time that the search is at its top and may cut, and this many cuts per round. See the summary for CutGap.
+                private const int MaxCutRounds = 6;
+                private const int CutsPerRound = 8;
+                private const int CutGap = 1;
+                // The dead ends that the first run of the search may come to before it is given up. See the summary.
+                private const int FirstDeadEnds = 4;
+                private readonly bool everyCut;
+                private readonly int firstDeadEnds;
                 private long goal;
                 private bool rootSolved;
+                private int cutRounds;
+                private double cutObjective;
+                private bool cutsPending;
+                private bool cutsWanted;
+                private bool cutsAllowed = true;
+                // The runs that were given up since the goal last went down, and the dead ends that this run has come to.
+                private long runs;
+                private long deadEnds;
 
-                public CountSearch(ReducedSearch graph, int costToBeat)
+                public CountSearch(ReducedSearch graph, int costToBeat, bool everyCut, bool shortRuns)
                 {
+                    this.everyCut = everyCut;
+                    firstDeadEnds = shortRuns ? 1 : FirstDeadEnds;
                     // Where no plan is known, any plan will do, and no plan has more than MaxActions actions.
                     goal = costToBeat >= MaxActions ? MaxActions - 1 : costToBeat - 1;
                     program = new CountProgram(graph, goal);
@@ -1952,6 +2085,79 @@ namespace Yggdrasil.Main
                 }
 
                 public long Work => program.Work;
+
+                /// <summary>
+                /// Tells the search that only plans that cost less than this count from now on, because another search has found a plan of that cost.
+                /// </summary>
+                public void Beat(int costToBeat)
+                {
+                    if (costToBeat - 1 < goal && !Done)
+                    {
+                        goal = costToBeat - 1;
+                        StartOver();
+                    }
+                }
+
+                /// <summary>
+                /// Goes back to the top of the search, which is what to do when the goal has gone down. The program keeps its solution, so solving it again at the top takes few steps,
+                /// and the bounds that the top's solution then puts on the values (CountProgram.Tighten) are those of the lower goal: far less is left to search than before.
+                /// What was searched so far is searched again, but with those bounds that is little next to what it saves. It is also where cuts can be made, and the first of a new row of runs.
+                /// </summary>
+                private void StartOver()
+                {
+                    ToTop();
+                    runs = 0;
+                    cutRounds = 0;
+                    cutsWanted = true;
+                    cutsAllowed = true;
+                }
+
+                /// <summary>
+                /// Gives up the run that the search is in, and begins the next one at the top (see the summary of the class). Nothing that the run found out is kept,
+                /// except what the top's solution says about the bounds each time: the solution that the program arrives at there is not the one of the run before.
+                /// </summary>
+                private void Restart()
+                {
+                    ToTop();
+                    runs++;
+                    // Before a run that may go on for longer than any run so far, cuts get another chance: the solution at the top is not the one that they were tried on before.
+                    // (The run that begins is number runs + 1, and the runs that are longer than all before them are numbers 3, 7, 15 and so on.)
+                    cutsAllowed = ((runs + 1) & (runs + 2)) == 0;
+                    if (cutsAllowed)
+                    {
+                        cutRounds = 0;
+                        cutsWanted = true;
+                    }
+                }
+
+                private void ToTop()
+                {
+                    for (int i = stack.Count - 1; i >= 0; i--)
+                    {
+                        program.SetBounds(stack[i].Column, stack[i].Low, stack[i].High);
+                    }
+                    stack.Clear();
+                    rootSolved = false;
+                    deadEnds = 0;
+                }
+
+                /// <summary>
+                /// How many times FirstDeadEnds a run may come to a dead end, by the number of the run, counted from 1: 1, 1, 2, 1, 1, 2, 4, 1, 1, 2, 1, 1, 2, 4, 8, and so on (Luby's sequence).
+                /// Every length comes back again and again, and twice as often as the next longer one. For a search that finishes at once from some starting points and never from others,
+                /// which is what this one is, no other fixed order of lengths is better by more than a constant factor.
+                /// </summary>
+                private static long RunLength(long run)
+                {
+                    while (true)
+                    {
+                        int bits = 64 - BitOperations.LeadingZeroCount((ulong)run);
+                        if (run == (1L << bits) - 1)
+                        {
+                            return 1L << (bits - 1);
+                        }
+                        run -= (1L << (bits - 1)) - 1;
+                    }
+                }
 
                 /// <summary>
                 /// True once the search has considered everything: the last plan that Run returned is the cheapest there is, and if it never returned one, there is none that costs at most the goal.
@@ -1967,16 +2173,24 @@ namespace Yggdrasil.Main
 
                 /// <summary>
                 /// Goes on with the search until it finds a plan that is cheaper than every plan so far, which it returns, or until it is done, has failed, or has done maxWork steps in total: then it returns null.
+                /// While the search is at its top, the limit is topWork steps in total instead, which is at least maxWork.
                 /// A plan that costs at most goodEnough is known to be the cheapest there is.
                 /// </summary>
-                public PlanTree? Run(int goodEnough, long maxWork)
+                public PlanTree? Run(int goodEnough, long maxWork, long topWork)
                 {
                     // Every call does at least one step, so that a caller that keeps calling always gets there.
                     bool first = true;
-                    while (!Done && !Failed && (first || program.Work < maxWork))
+                    while (!Done && !Failed)
                     {
+                        // At the top of the search the turn is as long as the caller allows at all: solving the program there, and cutting, is one piece of work that often settles everything,
+                        // and a search that takes turns with this one would only repeat itself in the meantime.
+                        long budget = stack.Count == 0 ? topWork : maxWork;
+                        if (!first && program.Work >= budget)
+                        {
+                            break;
+                        }
                         first = false;
-                        int outcome = program.Optimize(maxWork);
+                        int outcome = program.Optimize(budget);
                         if (outcome == CountProgram.Paused)
                         {
                             break;
@@ -1991,13 +2205,49 @@ namespace Yggdrasil.Main
                         {
                             // At the top, the bound holds for every plan that costs at most the goal.
                             rootSolved = true;
-                            Bound = none ? goal + 1 : program.Bound();
+                            Bound = Math.Max(Bound, none ? goal + 1 : program.Bound());
                             if (!none && Bound <= goal && program.Tighten(goal))
                             {
                                 // The bound has ruled out some values. The program is solved again without them.
                                 continue;
                             }
                         }
+                        if (!none && stack.Count == 0 && (everyCut || cutsAllowed) && cutRounds < MaxCutRounds && Bound <= goal && (everyCut || cutsWanted || goal - Bound <= CutGap))
+                        {
+                            // The top of the search, with its program solved, and a proof is what is missing (see the summary of the class). Before the search branches,
+                            // cuts take away what they can of the solutions that are not in whole numbers.
+                            // A round of cuts that does not raise the cost of the solution has only moved it to another one of the same cost. More of the same is not to be expected,
+                            // and rows that do nothing make every step slower: they are taken out again, and the search branches.
+                            double objective = program.Objective();
+                            if (!everyCut && cutRounds > 0 && cutsPending && objective <= cutObjective + 1e-6)
+                            {
+                                cutRounds = MaxCutRounds;
+                                cutsPending = false;
+                                if (!program.RemoveCuts())
+                                {
+                                    Failed = true;
+                                    break;
+                                }
+                                continue;
+                            }
+                            cutsPending = false;
+                            cutObjective = objective;
+                            cutRounds++;
+                            int added = program.AddCuts(CutsPerRound);
+                            if (added < 0)
+                            {
+                                Failed = true;
+                                break;
+                            }
+                            if (added > 0)
+                            {
+                                // The program is solved again, and what its solution says about the bound and the values counts as it did the first time.
+                                cutsPending = true;
+                                rootSolved = false;
+                                continue;
+                            }
+                        }
+                        cutsPending = false;
                         goodEnough = (int)Math.Min(Math.Max(goodEnough, Bound), MaxActions);
 
                         int column = -1;
@@ -2008,10 +2258,11 @@ namespace Yggdrasil.Main
                         {
                             if (program.Objective() > goal + 1e-6 && program.Bound() > goal)
                             {
+                                // Every solution within these bounds costs more than the goal: nothing to branch on, and no plan.
                             }
                             else
                             {
-                                column = program.Fractional(out split, out upFirst);
+                                column = program.Fractional(runs, out split, out upFirst);
                                 if (column < 0)
                                 {
                                     upFirst = true;
@@ -2035,9 +2286,13 @@ namespace Yggdrasil.Main
 
                         if (found != null)
                         {
-                            // From here on only cheaper plans count. The solution that was just found is not one of them, so the next step rules it out.
+                            // From here on only cheaper plans count.
                             goal = found.Cost - 1;
                             Done = found.Cost <= goodEnough;
+                            if (!Done)
+                            {
+                                StartOver();
+                            }
                             return found;
                         }
                         if (column >= 0)
@@ -2053,6 +2308,7 @@ namespace Yggdrasil.Main
                             }
                             continue;
                         }
+                        // A dead end: nothing within these bounds is of use.
                         while (stack.Count > 0 && stack[^1].Second)
                         {
                             program.SetBounds(stack[^1].Column, stack[^1].Low, stack[^1].High);
@@ -2062,6 +2318,12 @@ namespace Yggdrasil.Main
                         {
                             Done = true;
                             break;
+                        }
+                        if (++deadEnds >= firstDeadEnds * RunLength(runs + 1))
+                        {
+                            // This run has had its share of dead ends. The next one decides differently where this one had nothing to go by.
+                            Restart();
+                            continue;
                         }
                         (int Column, long Low, long High, long Split, bool UpFirst, bool Second) top = stack[^1];
                         stack[^1] = (top.Column, top.Low, top.High, top.Split, top.UpFirst, true);
@@ -2082,6 +2344,10 @@ namespace Yggdrasil.Main
             /// The linear program of Branch, and a dual simplex method for it.
             /// One row per node: what is supplied of it (taken from the inventory, acquired, made from scratch, or made with a recipe) is at least what the recipes use of it, plus 1 for the target.
             /// One column per recipe and per way to supply a node, with how often it is used as its value.
+            /// The search can add rows of another kind, which every solution in whole numbers meets anyway: cuts (AddCuts).
+            ///
+            /// The method works in floating point, and nothing that the search concludes rests on it: a bound (Bound), "no solution" (Infeasible) and a cut (MakeCut) are each worked out
+            /// in whole numbers from what the method arrived at, and a plan is built from whole numbers and checked (Check, BuildPlan). A rounding error can cost time, and nothing else.
             /// </summary>
             private sealed class CountProgram
             {
@@ -2095,12 +2361,21 @@ namespace Yggdrasil.Main
                 private const int CertificateShift = 48;
                 private const int FactorInterval = 100;
                 private const int FactorSteps = 32;
+                // The cuts (see AddCuts): how many there can be at a time, the largest denominator that the multipliers of a cut may have, the largest coefficient that a cut may have,
+                // and how far from a whole number the value of a row has to be for a cut to be made from it.
+                private const int MaxCuts = 48;
+                private const int MaxDenominator = 120;
+                private const long MaxCutCoefficient = 1_000_000;
+                private const double CutFraction = 0.01;
+                // Values that are this close count as equal where the search has to choose between them (see Fractional).
+                private const double TieTolerance = 1e-7;
 
                 private readonly ReducedSearch graph;
-                private readonly int columns;
+                private int columns;
                 private readonly int[] entryStarts;
                 private readonly int[] entryRows;
                 private readonly int[] entryCoefficients;
+                private readonly double[] entryValues;
                 private readonly long[] costs;
                 private readonly long[] low;
                 private readonly long[] high;
@@ -2109,28 +2384,40 @@ namespace Yggdrasil.Main
                 private readonly int[] acquireColumns;
                 private readonly int[] scratchColumns;
 
-                // The inverse of the basis matrix, row by row. See Optimize.
-                private readonly double[] inverse;
-                private readonly double[] reduced;
-                private readonly double[] lower;
-                private readonly double[] upper;
-                private readonly double[] values;
-                private readonly double[] basic;
-                private readonly int[] basis;
-                private readonly int[] rowOf;
-                private readonly bool[] atUpper;
-                private readonly double[] pivotRow;
-                private readonly double[] enteringColumn;
-                private readonly double[] rightSide;
-                private readonly Int128[] duals;
+                // The inverse of the basis matrix, row by row. See Optimize. These grow when cuts are added (AddCuts).
+                private double[] inverse;
+                private double[] reduced;
+                private double[] lower;
+                private double[] upper;
+                private double[] values;
+                private double[] basic;
+                private int[] basis;
+                private int[] rowOf;
+                private bool[] atUpper;
+                private double[] pivotRow;
+                private double[] enteringColumn;
+                private double[] rightSide;
+                private int[] filledRows;
+                private Int128[] duals;
                 private double[]? factorMatrix;
+
+                // The cuts: rows that were added to the rows of the nodes. Cut k is row nodeRows + k, and says that the sum of its coefficients times the values of the columns is at least its right side.
+                private readonly int nodeRows;
+                private readonly List<int[]> cuts = [];
+                private readonly List<long> cutRightSides = [];
+                private readonly double[] cutFactors = new double[MaxCuts];
+                private readonly int[] cutsInUse = new int[MaxCuts];
+                // What RemoveCuts needs to undo the last AddCuts: how many cuts there were, and the basis.
+                private int cutsBefore;
+                private int[]? basisBefore;
+                private bool[]? atUpperBefore;
                 private int sinceFactor;
                 private int stuckRow;
                 private bool stuckBelow;
                 private Int128 exactBound;
                 private bool boundKnown;
 
-                public int Rows { get; }
+                public int Rows { get; private set; }
                 public int Structural { get; }
                 public long Pivots { get; private set; }
                 public long Work { get; private set; }
@@ -2138,7 +2425,7 @@ namespace Yggdrasil.Main
                 /// <summary>
                 /// The work of one step of Optimize, in the unit that the label search counts its work in. Both come to roughly ten nanoseconds per unit.
                 /// </summary>
-                private long StepWork => 1 + ((((long)Rows * Rows) + entryRows.Length) / 64);
+                private long StepWork => 1 + ((((long)Rows * Rows) + entryRows.Length + ((long)cuts.Count * Structural)) / 64);
 
                 public CountProgram(ReducedSearch graph, long goal)
                 {
@@ -2146,6 +2433,7 @@ namespace Yggdrasil.Main
                     int nodeCount = graph.nodeCount;
                     int recipeCount = graph.recipeResults.Length;
                     Rows = nodeCount;
+                    nodeRows = nodeCount;
                     List<int> starts = [];
                     List<int> rows = [];
                     List<int> coefficients = [];
@@ -2220,6 +2508,7 @@ namespace Yggdrasil.Main
                     entryStarts = starts.ToArray();
                     entryRows = rows.ToArray();
                     entryCoefficients = coefficients.ToArray();
+                    entryValues = Array.ConvertAll(entryCoefficients, coefficient => (double)coefficient);
                     costs = costList.ToArray();
                     high = highList.ToArray();
                     low = new long[Structural];
@@ -2237,21 +2526,88 @@ namespace Yggdrasil.Main
                     pivotRow = new double[columns];
                     enteringColumn = new double[Rows];
                     rightSide = new double[Rows];
+                    filledRows = new int[Rows];
                     duals = new Int128[Rows];
                     for (int column = 0; column < Structural; column++)
                     {
-                        reduced[column] = costs[column];
                         upper[column] = high[column];
+                    }
+                    for (int row = 0; row < Rows; row++)
+                    {
+                        upper[Structural + row] = double.PositiveInfinity;
+                    }
+                    StartFromSlacks();
+                    StartFromRelaxedPlan();
+                }
+
+                /// <summary>
+                /// The plainest basis: every row's slack, which is how much more of the node is supplied than is used. Its column is minus a unit vector, and so is its inverse.
+                /// It is dual feasible because no column costs less than nothing.
+                /// </summary>
+                private void StartFromSlacks()
+                {
+                    Array.Clear(inverse);
+                    Array.Clear(reduced);
+                    for (int column = 0; column < Structural; column++)
+                    {
+                        reduced[column] = costs[column];
                         rowOf[column] = -1;
                     }
-                    // The first basis: every row's slack, which is how much more of the node is supplied than is used. Its column is minus a unit vector, and so is its inverse.
                     for (int row = 0; row < Rows; row++)
                     {
                         int slack = Structural + row;
                         inverse[(row * Rows) + row] = -1;
-                        upper[slack] = double.PositiveInfinity;
                         basis[row] = slack;
                         rowOf[slack] = row;
+                    }
+                    sinceFactor = 0;
+                }
+
+                /// <summary>
+                /// A better basis to start from than the slacks: for every node, the way to get it that is the cheapest when everything in the inventory is free and without limit (ReducedSearch.Relax).
+                /// Together those ways are the solution of the program without the inventory's limits, and getting to that solution from the slacks takes the method a step or two per node.
+                ///
+                /// It is a basis, because a node costs more than each of its ingredients: with the nodes in the order of their costs, every column only reaches up from its own row to earlier ones.
+                /// It is dual feasible, because the prices of the rows that go with it are those costs, and no other way to get a node is cheaper at those prices: that is what the costs are.
+                /// What is wrong with it is what the dual simplex method is there to put right: it takes more from the inventory than there is.
+                /// </summary>
+                private void StartFromRelaxedPlan()
+                {
+                    int[] sources = new int[Rows];
+                    int[] nodeCosts = new int[Rows];
+                    int[] options = new int[Rows];
+                    for (int node = 0; node < Rows; node++)
+                    {
+                        sources[node] = graph.nodeOwned[node] > 0 ? 0 : Infinite;
+                    }
+                    graph.Relax(sources, nodeCosts, options);
+                    for (int node = 0; node < Rows; node++)
+                    {
+                        int column = options[node] switch
+                        {
+                            >= 0 => options[node],
+                            OptionSource => inventoryColumns[node],
+                            OptionAcquire => acquireColumns[node],
+                            OptionScratch => scratchColumns[node],
+                            _ => -1,
+                        };
+                        // A node that cannot be had at all keeps its slack.
+                        if (column >= 0)
+                        {
+                            rowOf[Structural + node] = -1;
+                            basis[node] = column;
+                            rowOf[column] = node;
+                        }
+                    }
+                    bool feasible = Factor();
+                    for (int column = 0; feasible && column < columns; column++)
+                    {
+                        feasible = rowOf[column] >= 0 || reduced[column] >= -FeasibilityTolerance;
+                    }
+                    if (!feasible)
+                    {
+                        // Not expected. Nothing is lost but the head start.
+                        StartFromSlacks();
                     }
                 }
 
@@ -2259,16 +2615,55 @@ namespace Yggdrasil.Main
 
                 public long High(int column) => high[column];
 
+                /// <summary>
+                /// target[i] -= factor * source[i] for a run of values, several at a time where the processor can. Every value is computed exactly as it would be one by one,
+                /// so the result does not depend on the processor.
+                /// </summary>
+                private static void SubtractScaled(double[] target, int targetStart, double[] source, int sourceStart, int length, double factor)
+                {
+                    Span<double> to = target.AsSpan(targetStart, length);
+                    ReadOnlySpan<double> from = source.AsSpan(sourceStart, length);
+                    int i = 0;
+                    if (Vector.IsHardwareAccelerated)
+                    {
+                        Vector<double> factors = new(factor);
+                        for (; i <= length - Vector<double>.Count; i += Vector<double>.Count)
+                        {
+                            (new Vector<double>(to[i..]) - (factors * new Vector<double>(from[i..]))).CopyTo(to[i..]);
+                        }
+                    }
+                    for (; i < length; i++)
+                    {
+                        to[i] -= factor * from[i];
+                    }
+                }
+
                 public double Value(int column) => rowOf[column] >= 0 ? basic[rowOf[column]] : values[column];
 
                 public void SetBounds(int column, long newLow, long newHigh)
                 {
+                    bool hadNoRoom = low[column] == high[column];
                     low[column] = newLow;
                     high[column] = newHigh;
                     lower[column] = newLow;
                     upper[column] = newHigh;
                     if (rowOf[column] < 0)
                     {
+                        if (hadNoRoom && newLow < newHigh)
+                        {
+                            // The steps leave out the columns that have no room to move (see Optimize), so this one's reduced cost is from before it lost its room.
+                            // Here it is again: the cost of the column less what the rows charge for it. The price of a row is the reduced cost of its slack.
+                            double charge = 0;
+                            for (int entry = entryStarts[column]; entry < entryStarts[column + 1]; entry++)
+                            {
+                                charge += reduced[Structural + entryRows[entry]] * entryCoefficients[entry];
+                            }
+                            for (int cut = 0; cut < cuts.Count; cut++)
+                            {
+                                charge += reduced[Structural + nodeRows + cut] * cuts[cut][column];
+                            }
+                            reduced[column] = costs[column] - charge;
+                        }
                         // A column outside the basis sits at the bound that its reduced cost asks for, which is what keeps the basis dual feasible.
                         // It may have changed sign while the column had no room to move, and so was left out of the steps.
                         if (reduced[column] != 0)
@@ -2297,6 +2692,10 @@ namespace Yggdrasil.Main
                     Work += StepWork;
                     Array.Clear(rightSide);
                     rightSide[Root] = 1;
+                    for (int cut = 0; cut < cuts.Count; cut++)
+                    {
+                        rightSide[nodeRows + cut] = cutRightSides[cut];
+                    }
                     for (int column = 0; column < Structural; column++)
                     {
                         double value = values[column];
@@ -2306,14 +2705,28 @@ namespace Yggdrasil.Main
                             {
                                 rightSide[entryRows[entry]] -= entryCoefficients[entry] * value;
                             }
+                            for (int cut = 0; cut < cuts.Count; cut++)
+                            {
+                                rightSide[nodeRows + cut] -= cuts[cut][column] * value;
+                            }
+                        }
+                    }
+                    // Most of the right side is zero, and a zero adds nothing.
+                    int filled = 0;
+                    for (int i = 0; i < Rows; i++)
+                    {
+                        if (rightSide[i] != 0)
+                        {
+                            filledRows[filled++] = i;
                         }
                     }
                     for (int row = 0; row < Rows; row++)
                     {
                         double sum = 0;
                         int start = row * Rows;
-                        for (int i = 0; i < Rows; i++)
+                        for (int k = 0; k < filled; k++)
                         {
+                            int i = filledRows[k];
                             sum += inverse[start + i] * rightSide[i];
                         }
                         basic[row] = sum;
@@ -2326,7 +2739,11 @@ namespace Yggdrasil.Main
                 private bool Factor()
                 {
                     int size = Rows;
-                    double[] matrix = factorMatrix ??= new double[size * size];
+                    if (factorMatrix == null || factorMatrix.Length != size * size)
+                    {
+                        factorMatrix = new double[size * size];
+                    }
+                    double[] matrix = factorMatrix;
                     Array.Clear(matrix);
                     // In theory this is far more work than a step. In practice most of the matrix is zero, and it takes about as long as this many steps.
                     Work += FactorSteps * StepWork;
@@ -2342,6 +2759,10 @@ namespace Yggdrasil.Main
                             for (int entry = entryStarts[column]; entry < entryStarts[column + 1]; entry++)
                             {
                                 matrix[(entryRows[entry] * size) + position] = entryCoefficients[entry];
+                            }
+                            for (int cut = 0; cut < cuts.Count; cut++)
+                            {
+                                matrix[((nodeRows + cut) * size) + position] = cuts[cut][column];
                             }
                         }
                     }
@@ -2374,9 +2795,13 @@ namespace Yggdrasil.Main
                                 (inverse[(best * size) + i], inverse[(step * size) + i]) = (inverse[(step * size) + i], inverse[(best * size) + i]);
                             }
                         }
-                        for (int i = 0; i < size; i++)
+                        // The columns before this one are done: each is zero in every row but its own, so in this row too.
+                        for (int i = step; i < size; i++)
                         {
                             matrix[(step * size) + i] /= pivot;
+                        }
+                        for (int i = 0; i < size; i++)
+                        {
                             inverse[(step * size) + i] /= pivot;
                         }
                         for (int row = 0; row < size; row++)
@@ -2386,11 +2811,8 @@ namespace Yggdrasil.Main
                             {
                                 continue;
                             }
-                            for (int i = 0; i < size; i++)
-                            {
-                                matrix[(row * size) + i] -= factor * matrix[(step * size) + i];
-                                inverse[(row * size) + i] -= factor * inverse[(step * size) + i];
-                            }
+                            SubtractScaled(matrix, (row * size) + step, matrix, (step * size) + step, size - step, factor);
+                            SubtractScaled(inverse, row * size, inverse, step * size, size, factor);
                         }
                     }
 
@@ -2424,6 +2846,13 @@ namespace Yggdrasil.Main
                             for (int entry = entryStarts[column]; entry < entryStarts[column + 1]; entry++)
                             {
                                 charge += prices[entryRows[entry]] * entryCoefficients[entry];
+                            }
+                            for (int cut = 0; cut < cuts.Count; cut++)
+                            {
+                                if (prices[nodeRows + cut] != 0)
+                                {
+                                    charge += prices[nodeRows + cut] * cuts[cut][column];
+                                }
                             }
                             reduced[column] = costs[column] - charge;
                         }
@@ -2500,13 +2929,25 @@ namespace Yggdrasil.Main
 
                         // The row of the basic column, in terms of the non-basic columns: by how much its value goes down when theirs go up.
                         int start = row * Rows;
+                        int cutCount = 0;
+                        for (int cut = 0; cut < cuts.Count; cut++)
+                        {
+                            if (inverse[start + nodeRows + cut] != 0)
+                            {
+                                cutFactors[cutCount] = inverse[start + nodeRows + cut];
+                                cutsInUse[cutCount++] = cut;
+                            }
+                        }
                         int entering = -1;
                         double bestRatio = double.PositiveInfinity;
                         double bestSize = 0;
                         for (int column = 0; column < columns; column++)
                         {
-                            if (rowOf[column] >= 0)
+                            // A column in the basis has no part in this, and neither has one without room to move: it cannot enter the basis, and its reduced cost is worked out again
+                            // if it ever gets room (SetBounds). In a search that is down to proving its plan, that is most columns.
+                            if (rowOf[column] >= 0 || lower[column] == upper[column])
                             {
+                                pivotRow[column] = 0;
                                 continue;
                             }
                             double entry = 0;
@@ -2518,11 +2959,15 @@ namespace Yggdrasil.Main
                             {
                                 for (int e = entryStarts[column]; e < entryStarts[column + 1]; e++)
                                 {
-                                    entry += inverse[start + entryRows[e]] * entryCoefficients[e];
+                                    entry += inverse[start + entryRows[e]] * entryValues[e];
+                                }
+                                for (int c = 0; c < cutCount; c++)
+                                {
+                                    entry += cutFactors[c] * cuts[cutsInUse[c]][column];
                                 }
                             }
                             pivotRow[column] = entry;
-                            if (entry == 0 || lower[column] == upper[column])
+                            if (entry == 0)
                             {
                                 continue;
                             }
@@ -2531,6 +2976,12 @@ namespace Yggdrasil.Main
                                 continue;
                             }
                             double size = Math.Abs(entry);
+                            // A division per column is what this loop would spend most of its time on. Nearly every column loses by a wide margin, which a multiplication shows as well:
+                            // the margin on the margin is far wider than any rounding, so no column is turned away here that the comparison below would have let in.
+                            if (Math.Abs(reduced[column]) > (bestRatio + 1e-13) * size * (1 + 1e-9))
+                            {
+                                continue;
+                            }
                             double ratio = Math.Abs(reduced[column]) / size;
                             if (ratio < bestRatio - 1e-13 || (ratio <= bestRatio + 1e-13 && size > bestSize))
                             {
@@ -2558,12 +3009,25 @@ namespace Yggdrasil.Main
                         }
                         else
                         {
+                            cutCount = 0;
+                            for (int cut = 0; cut < cuts.Count; cut++)
+                            {
+                                if (cuts[cut][entering] != 0)
+                                {
+                                    cutFactors[cutCount] = cuts[cut][entering];
+                                    cutsInUse[cutCount++] = cut;
+                                }
+                            }
                             for (int i = 0; i < Rows; i++)
                             {
                                 double sum = 0;
                                 for (int e = entryStarts[entering]; e < entryStarts[entering + 1]; e++)
                                 {
                                     sum += inverse[(i * Rows) + entryRows[e]] * entryCoefficients[e];
+                                }
+                                for (int c = 0; c < cutCount; c++)
+                                {
+                                    sum += inverse[(i * Rows) + nodeRows + cutsInUse[c]] * cutFactors[c];
                                 }
                                 enteringColumn[i] = sum;
                             }
@@ -2595,13 +3059,8 @@ namespace Yggdrasil.Main
                         double step = reduced[entering] / pivot;
                         if (step != 0)
                         {
-                            for (int column = 0; column < columns; column++)
-                            {
-                                if (rowOf[column] < 0 && pivotRow[column] != 0)
-                                {
-                                    reduced[column] -= step * pivotRow[column];
-                                }
-                            }
+                            // The pivot row is zero for the basic columns, so theirs stay zero.
+                            SubtractScaled(reduced, 0, pivotRow, 0, columns, step);
                         }
                         reduced[leaving] = -step;
                         reduced[entering] = 0;
@@ -2617,11 +3076,7 @@ namespace Yggdrasil.Main
                             {
                                 continue;
                             }
-                            int otherStart = other * Rows;
-                            for (int i = 0; i < Rows; i++)
-                            {
-                                inverse[otherStart + i] -= factor * inverse[start + i];
-                            }
+                            SubtractScaled(inverse, other * Rows, inverse, start, Rows, factor);
                         }
 
                         values[leaving] = bound;
@@ -2670,9 +3125,19 @@ namespace Yggdrasil.Main
                         {
                             earned += entryCoefficients[entry] * duals[entryRows[entry]];
                         }
+                        for (int cut = 0; cut < cuts.Count; cut++)
+                        {
+                            earned += cuts[cut][column] * duals[nodeRows + cut];
+                        }
                         most += earned * (earned >= 0 ? high[column] : low[column]);
                     }
-                    return most < duals[Root];
+                    // What the rows ask for at those prices: one of the target, and of every cut its right side.
+                    Int128 asked = duals[Root];
+                    for (int cut = 0; cut < cuts.Count; cut++)
+                    {
+                        asked += duals[nodeRows + cut] * cutRightSides[cut];
+                    }
+                    return most < asked;
                 }
 
                 /// <summary>
@@ -2694,12 +3159,20 @@ namespace Yggdrasil.Main
                         duals[row] = dual > 0 ? (Int128)Math.Round(dual * (1L << CertificateShift)) : 0;
                     }
                     Int128 bound = duals[Root];
+                    for (int cut = 0; cut < cuts.Count; cut++)
+                    {
+                        bound += duals[nodeRows + cut] * cutRightSides[cut];
+                    }
                     for (int column = 0; column < Structural; column++)
                     {
                         Int128 slack = (Int128)costs[column] << CertificateShift;
                         for (int entry = entryStarts[column]; entry < entryStarts[column + 1]; entry++)
                         {
                             slack -= entryCoefficients[entry] * duals[entryRows[entry]];
+                        }
+                        for (int cut = 0; cut < cuts.Count; cut++)
+                        {
+                            slack -= cuts[cut][column] * duals[nodeRows + cut];
                         }
                         bound += slack * (slack >= 0 ? low[column] : high[column]);
                     }
@@ -2735,6 +3208,10 @@ namespace Yggdrasil.Main
                         {
                             slack -= entryCoefficients[entry] * duals[entryRows[entry]];
                         }
+                        for (int cut = 0; cut < cuts.Count; cut++)
+                        {
+                            slack -= cuts[cut][column] * duals[nodeRows + cut];
+                        }
                         if (slack == 0 || low[column] == high[column])
                         {
                             continue;
@@ -2758,12 +3235,335 @@ namespace Yggdrasil.Main
                 }
 
                 /// <summary>
-                /// The column to branch on, or -1 if all values are whole numbers. Split is the whole number below its value, and up says which side to search first.
+                /// Adds cuts to the program: rows that every solution in whole numbers meets, and that the solution of the program, which is not in whole numbers, does not.
+                /// Returns how many it added, or -1 if the program could not take them. The caller solves the program again.
+                ///
+                /// The program can use half a recipe where a plan cannot: a recipe that takes two of a Monster of which the player has one left over is used half a time, at half its cost.
+                /// Branching finds that out one recipe at a time, and where the solution is full of such halves and thirds it does not get to the end of them. A cut rules out many at once.
+                ///
+                /// Where a cut comes from (Gomory's mixed integer cut, here for whole numbers only). Take any row sum: the rows of the program, each times a multiplier p / D that is not negative,
+                /// added up. It holds as an equation, with the slack of every row as one more value. Now move every value to the bound that it is counted from (its lower bound, or its upper bound
+                /// for a column that sits there), so that all of them count up from zero. Every one of them is a whole number, and so is everything in the rows.
+                /// Then only the fractional parts of the coefficients matter, and the fractional part f0 of the right side: with f the fractional part of a coefficient,
+                ///     the sum of (f * (1 - f0) if f is at most f0, and f0 * (1 - f) otherwise) * value is at least f0 * (1 - f0).
+                /// This holds for every solution in whole numbers, whatever the multipliers are. They only decide how much the cut is worth. The good ones are the fractional parts
+                /// of a row of the inverse of the basis, for a row whose own value is not whole: then every value on the left is zero in the solution, and the cut is not met.
+                /// So the multipliers are read from the inverse, which is in floating point, and rounded to fractions with a small denominator. The cut itself is worked out in whole numbers.
+                /// A rounding error in the inverse can only cost a cut its use, never its truth.
+                ///
+                /// The bounds that the values are counted from are the ones that hold when the cut is made, and the columns that those bounds pin to one value are left out as constants.
+                /// So cuts are only made at the top of the search, where the bounds hold for every plan that is still looked for.
                 /// </summary>
-                public int Fractional(out long split, out bool up)
+                public int AddCuts(int maxNew)
+                {
+                    Work += 1 + (((long)Rows * (Rows + entryRows.Length)) / 64);
+                    List<(double Distance, int Row)> candidates = [];
+                    for (int row = 0; row < Rows; row++)
+                    {
+                        double distance = Math.Abs(basic[row] - Math.Round(basic[row]));
+                        if (distance > CutFraction)
+                        {
+                            candidates.Add((distance, row));
+                        }
+                    }
+                    // The rows whose values are the furthest from whole numbers make the deepest cuts.
+                    candidates.Sort((a, b) => a.Distance != b.Distance ? b.Distance.CompareTo(a.Distance) : a.Row.CompareTo(b.Row));
+
+                    List<int[]> newCuts = [];
+                    List<long> newRightSides = [];
+                    long[] multipliers = new long[Rows];
+                    long[] sums = new long[Structural];
+                    foreach ((double _, int row) in candidates)
+                    {
+                        if (newCuts.Count >= maxNew || cuts.Count + newCuts.Count >= MaxCuts)
+                        {
+                            break;
+                        }
+                        if (!MakeCut(row, multipliers, sums, out int[] coefficients, out long rightSide))
+                        {
+                            continue;
+                        }
+                        bool isNew = true;
+                        for (int other = 0; other < newCuts.Count && isNew; other++)
+                        {
+                            isNew = newRightSides[other] != rightSide || !newCuts[other].AsSpan().SequenceEqual(coefficients);
+                        }
+                        if (isNew)
+                        {
+                            newCuts.Add(coefficients);
+                            newRightSides.Add(rightSide);
+                        }
+                    }
+                    if (newCuts.Count == 0)
+                    {
+                        return 0;
+                    }
+
+                    // What the basis is now, in case the cuts turn out to be of no use (RemoveCuts).
+                    cutsBefore = cuts.Count;
+                    basisBefore = (int[])basis.Clone();
+                    atUpperBefore = (bool[])atUpper.Clone();
+
+                    // The new rows, each with its slack in the basis: how much more the row's sum is than its right side. That is less than nothing now, which the next steps put right.
+                    int oldRows = Rows;
+                    cuts.AddRange(newCuts);
+                    cutRightSides.AddRange(newRightSides);
+                    Rows += newCuts.Count;
+                    columns = Structural + Rows;
+                    inverse = new double[Rows * Rows];
+                    Array.Resize(ref reduced, columns);
+                    Array.Resize(ref lower, columns);
+                    Array.Resize(ref upper, columns);
+                    Array.Resize(ref values, columns);
+                    Array.Resize(ref rowOf, columns);
+                    Array.Resize(ref atUpper, columns);
+                    Array.Resize(ref pivotRow, columns);
+                    Array.Resize(ref basic, Rows);
+                    Array.Resize(ref basis, Rows);
+                    Array.Resize(ref enteringColumn, Rows);
+                    Array.Resize(ref rightSide, Rows);
+                    Array.Resize(ref filledRows, Rows);
+                    Array.Resize(ref duals, Rows);
+                    for (int row = oldRows; row < Rows; row++)
+                    {
+                        int slack = Structural + row;
+                        upper[slack] = double.PositiveInfinity;
+                        basis[row] = slack;
+                        rowOf[slack] = row;
+                    }
+                    return Factor() ? newCuts.Count : -1;
+                }
+
+                /// <summary>
+                /// Takes the cuts of the last AddCuts out again, and puts the program back in the basis that it had before them. Returns false if the program could not be put back.
+                /// The bounds may have been narrowed since (Tighten): the basis is as good a place to go on from with those, and the next Optimize does.
+                /// </summary>
+                public bool RemoveCuts()
+                {
+                    if (basisBefore == null || atUpperBefore == null)
+                    {
+                        return true;
+                    }
+                    cuts.RemoveRange(cutsBefore, cuts.Count - cutsBefore);
+                    cutRightSides.RemoveRange(cutsBefore, cutRightSides.Count - cutsBefore);
+                    Rows = nodeRows + cutsBefore;
+                    columns = Structural + Rows;
+                    inverse = new double[Rows * Rows];
+                    Array.Resize(ref reduced, columns);
+                    Array.Resize(ref lower, columns);
+                    Array.Resize(ref upper, columns);
+                    Array.Resize(ref values, columns);
+                    Array.Resize(ref rowOf, columns);
+                    Array.Resize(ref atUpper, columns);
+                    Array.Resize(ref pivotRow, columns);
+                    Array.Resize(ref basic, Rows);
+                    Array.Resize(ref enteringColumn, Rows);
+                    Array.Resize(ref rightSide, Rows);
+                    Array.Resize(ref filledRows, Rows);
+                    Array.Resize(ref duals, Rows);
+                    basis = basisBefore;
+                    Array.Fill(rowOf, -1);
+                    for (int row = 0; row < Rows; row++)
+                    {
+                        rowOf[basis[row]] = row;
+                    }
+                    for (int column = 0; column < columns; column++)
+                    {
+                        atUpper[column] = atUpperBefore[column];
+                        if (rowOf[column] < 0)
+                        {
+                            values[column] = column >= Structural ? 0 : atUpper[column] ? high[column] : low[column];
+                        }
+                    }
+                    basisBefore = null;
+                    atUpperBefore = null;
+                    return Factor();
+                }
+
+                /// <summary>
+                /// Makes the cut of one row of the basis (see AddCuts), or returns false if the row gives none: its multipliers are no fractions with a small denominator,
+                /// the cut is not one that the solution fails, or its numbers are too big to be of use.
+                /// </summary>
+                private bool MakeCut(int row, long[] multipliers, long[] sums, out int[] coefficients, out long rightSide)
+                {
+                    coefficients = [];
+                    rightSide = 0;
+                    int start = row * Rows;
+                    long denominator = 0;
+                    for (int candidate = 2; candidate <= MaxDenominator && denominator == 0; candidate++)
+                    {
+                        bool fits = true;
+                        for (int i = 0; i < Rows && fits; i++)
+                        {
+                            double scaled = inverse[start + i] * candidate;
+                            fits = Math.Abs(scaled - Math.Round(scaled)) <= 1e-6;
+                        }
+                        if (fits)
+                        {
+                            denominator = candidate;
+                        }
+                    }
+                    if (denominator == 0)
+                    {
+                        return false;
+                    }
+
+                    // The part of a number that is left over after whole multiples of the denominator: its fractional part, times the denominator.
+                    long Fraction(long value) => ((value % denominator) + denominator) % denominator;
+
+                    // The multipliers of the rows, times the denominator: the fractional parts of the row of the inverse.
+                    // (The numbers stay small enough for longs: a multiplier is below the denominator, a weight below its square, a coefficient of a cut at most MaxCutCoefficient,
+                    // and a value at most MaxActions. Only the right side adds up over all columns, and is kept wider.)
+                    bool any = false;
+                    for (int i = 0; i < Rows; i++)
+                    {
+                        multipliers[i] = Fraction((long)Math.Round(inverse[start + i] * denominator));
+                        any |= multipliers[i] != 0;
+                    }
+                    if (!any)
+                    {
+                        return false;
+                    }
+
+                    // The sum of the rows: per column its coefficient, and the right side. Then every column is counted from the bound that it is at.
+                    Int128 right = multipliers[Root];
+                    for (int cut = 0; cut < cuts.Count; cut++)
+                    {
+                        right += (Int128)multipliers[nodeRows + cut] * cutRightSides[cut];
+                    }
+                    for (int column = 0; column < Structural; column++)
+                    {
+                        long sum = 0;
+                        for (int entry = entryStarts[column]; entry < entryStarts[column + 1]; entry++)
+                        {
+                            sum += multipliers[entryRows[entry]] * entryCoefficients[entry];
+                        }
+                        for (int cut = 0; cut < cuts.Count; cut++)
+                        {
+                            if (multipliers[nodeRows + cut] != 0)
+                            {
+                                sum += multipliers[nodeRows + cut] * cuts[cut][column];
+                            }
+                        }
+                        sums[column] = sum;
+                        if (sum != 0)
+                        {
+                            bool fromAbove = low[column] < high[column] && rowOf[column] < 0 && atUpper[column];
+                            right -= (Int128)sum * (fromAbove ? high[column] : low[column]);
+                        }
+                    }
+                    long fraction = (long)(((right % denominator) + denominator) % denominator);
+                    if (fraction == 0)
+                    {
+                        return false;
+                    }
+
+                    // What a value counts for in the cut, by the fractional part of its coefficient.
+                    long Weight(long part) => part == 0 ? 0 : part <= fraction ? part * (denominator - fraction) : fraction * (denominator - part);
+
+                    // The slack of a row has minus the row's multiplier as its coefficient. A slack is the row's sum less its right side, so its weight goes to the columns of the row.
+                    Int128 cutRight = (Int128)fraction * (denominator - fraction);
+                    for (int i = 0; i < Rows; i++)
+                    {
+                        multipliers[i] = Weight(Fraction(-multipliers[i]));
+                    }
+                    cutRight += multipliers[Root];
+                    for (int cut = 0; cut < cuts.Count; cut++)
+                    {
+                        cutRight += (Int128)multipliers[nodeRows + cut] * cutRightSides[cut];
+                    }
+                    long divisor = 0;
+                    for (int column = 0; column < Structural; column++)
+                    {
+                        long viaSlacks = 0;
+                        for (int entry = entryStarts[column]; entry < entryStarts[column + 1]; entry++)
+                        {
+                            viaSlacks += multipliers[entryRows[entry]] * entryCoefficients[entry];
+                        }
+                        for (int cut = 0; cut < cuts.Count; cut++)
+                        {
+                            if (multipliers[nodeRows + cut] != 0)
+                            {
+                                viaSlacks += multipliers[nodeRows + cut] * cuts[cut][column];
+                            }
+                        }
+                        long coefficient = 0;
+                        if (low[column] == high[column])
+                        {
+                            // Pinned to one value: a constant.
+                            cutRight -= (Int128)viaSlacks * low[column];
+                        }
+                        else if (rowOf[column] < 0 && atUpper[column])
+                        {
+                            long weight = Weight(Fraction(-sums[column]));
+                            coefficient = viaSlacks - weight;
+                            cutRight -= (Int128)weight * high[column];
+                        }
+                        else
+                        {
+                            long weight = Weight(Fraction(sums[column]));
+                            coefficient = viaSlacks + weight;
+                            cutRight += (Int128)weight * low[column];
+                        }
+                        sums[column] = coefficient;
+                        // The greatest common divisor of all coefficients, by Euclid.
+                        for (long rest = Math.Abs(coefficient); rest != 0;)
+                        {
+                            (divisor, rest) = (rest, divisor % rest);
+                        }
+                    }
+                    if (divisor == 0)
+                    {
+                        return false;
+                    }
+
+                    // Everything on the left is a multiple of the divisor, so the right side can be rounded up to one.
+                    Int128 wholeRight = cutRight / divisor;
+                    if (wholeRight * divisor < cutRight)
+                    {
+                        wholeRight++;
+                    }
+                    if (wholeRight > long.MaxValue / 4 || wholeRight < long.MinValue / 4)
+                    {
+                        return false;
+                    }
+                    double activity = 0;
+                    for (int column = 0; column < Structural; column++)
+                    {
+                        long coefficient = sums[column] / divisor;
+                        if (coefficient > MaxCutCoefficient || coefficient < -MaxCutCoefficient)
+                        {
+                            return false;
+                        }
+                        sums[column] = coefficient;
+                        if (coefficient != 0)
+                        {
+                            activity += coefficient * Value(column);
+                        }
+                    }
+                    rightSide = (long)wholeRight;
+                    // Only a cut that the solution fails, by more than a rounding error, changes anything.
+                    if (activity >= rightSide - 1e-4)
+                    {
+                        return false;
+                    }
+                    coefficients = Array.ConvertAll(sums, coefficient => (int)coefficient);
+                    return true;
+                }
+
+                /// <summary>
+                /// The column to branch on, or -1 if all values are whole numbers. Split is the whole number below its value, and up says which side to search first.
+                ///
+                /// It is the column nearest to the target, and of those the one whose value is closest to a whole number, which is the side that is searched first.
+                /// That leaves ties, and many of them, because the values are mostly halves: between columns that are equally close, and between the two sides of a half.
+                /// They are decided by the run of the search (CountSearch): in the first run for the first column and for rounding up, and in every later run in an order of its own.
+                /// Rounding errors do not decide them, so that the search does not depend on how the solution was arrived at.
+                /// </summary>
+                public int Fractional(long run, out long split, out bool up)
                 {
                     int best = -1;
                     double bestDistance = 0;
+                    ulong bestOrder = 0;
                     for (int column = 0; column < Structural; column++)
                     {
                         double value = Value(column);
@@ -2772,11 +3572,16 @@ namespace Yggdrasil.Main
                         {
                             continue;
                         }
-                        // The column nearest to the target, and on ties the value closest to a whole number.
-                        if (best < 0 || priorities[column] < priorities[best] || (priorities[column] == priorities[best] && distance < bestDistance))
+                        if (best >= 0 && (priorities[column] > priorities[best] || (priorities[column] == priorities[best] && distance > bestDistance + TieTolerance)))
+                        {
+                            continue;
+                        }
+                        ulong order = run == 0 ? (ulong)column : Scramble((ulong)column, (ulong)run);
+                        if (best < 0 || priorities[column] < priorities[best] || distance < bestDistance - TieTolerance || order < bestOrder)
                         {
                             best = column;
                             bestDistance = distance;
+                            bestOrder = order;
                         }
                     }
                     split = 0;
@@ -2784,10 +3589,26 @@ namespace Yggdrasil.Main
                     if (best >= 0)
                     {
                         double value = Value(best);
+                        double fraction = value - Math.Floor(value);
                         split = Math.Clamp((long)Math.Floor(value), low[best], Math.Max(low[best], high[best] - 1));
-                        up = value - Math.Floor(value) >= 0.5;
+                        bool half = Math.Abs(fraction - 0.5) <= TieTolerance;
+                        up = half ? run == 0 || (Scramble((ulong)best, ~(ulong)run) & 1) == 0 : fraction > 0.5;
                     }
                     return best;
+                }
+
+                /// <summary>
+                /// A number that depends on both arguments in no way that matters to anything: the same for the same two, and as good as random otherwise.
+                /// </summary>
+                private static ulong Scramble(ulong value, ulong salt)
+                {
+                    unchecked
+                    {
+                        value += (salt + 1) * 0x9E3779B97F4A7C15;
+                        value = (value ^ (value >> 30)) * 0xBF58476D1CE4E5B9;
+                        value = (value ^ (value >> 27)) * 0x94D049BB133111EB;
+                        return value ^ (value >> 31);
+                    }
                 }
 
                 /// <summary>
@@ -2795,7 +3616,8 @@ namespace Yggdrasil.Main
                 /// </summary>
                 public long Check(long[] counts)
                 {
-                    long[] sums = new long[Rows];
+                    // Only the rows of the nodes: a solution in whole numbers that meets those meets every cut.
+                    long[] sums = new long[nodeRows];
                     long cost = 0;
                     for (int column = 0; column < Structural; column++)
                     {
@@ -2807,7 +3629,7 @@ namespace Yggdrasil.Main
                             sums[entryRows[entry]] += entryCoefficients[entry] * count;
                         }
                     }
-                    for (int row = 0; row < Rows; row++)
+                    for (int row = 0; row < nodeRows; row++)
                     {
                         if (sums[row] < (row == Root ? 1 : 0))
                         {
@@ -3938,7 +4760,9 @@ namespace Yggdrasil.Main
                         return;
                     }
                     cheapestQueued[(node, profile)] = cost;
-                    if (cost < fullCosts[node] && profile.Equals(full))
+                    // The label that stands for "a slot" is no plan for its Monster (see Run), so it is not one that has every slot either.
+                    // It would pass for one where no slot has a value, which is where every slot is one that cannot be left empty.
+                    if (cost < fullCosts[node] && profile.Equals(full) && !(option == OptionSource && tracked[node]))
                     {
                         fullCosts[node] = cost;
                     }

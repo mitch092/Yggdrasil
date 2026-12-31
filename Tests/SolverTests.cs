@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using Yggdrasil.Json;
 using Yggdrasil.Main;
@@ -290,6 +291,69 @@ namespace Tests
                 // Two Metal King Slimes to scout, of which the player has one already.
                 AssertSolveAgreesWithItself(gameData, gameData.MonsterNameToMonster.InventoryFromNames(new() { ["Metal King Slime"] = 1 }), gameData.MonsterNameToMonster["Grandpa Slime"], 34);
             }
+        }
+
+        /// <summary>
+        /// What the web app does with a plan, here for inventories that open up other ways to the target: after every action the plan is solved again with its length given,
+        /// and that has to come up with a plan of that length. It need not be what was left of the plan before (see TestSolveAgreesWithItself), so that is not checked.
+        ///
+        /// Every answer has to come within the search limit of the web app's second stage. The web app itself sets no limit when it knows the length, and waits:
+        /// an inventory for which the Solver does not find the plan that it was one action away from a moment ago would leave the player waiting for good.
+        /// Random inventories did not turn up such inputs, and following plans did (the last two of TestSolveProvesLongPlans).
+        /// </summary>
+        [TestMethod]
+        [DataRow(Game.Dqm3, 41)]
+        [DataRow(Game.Dqm4, 42)]
+        public void TestSolveFollowsPlans(Game game, int seed)
+        {
+            const long SearchLimit = 30_000_000;
+            GameData gameData = GetData(game);
+            Monster[] monsters = gameData.MonsterIdToMonster;
+            Random random = new(seed);
+            int plans = 0;
+            int actions = 0;
+            int shortened = 0;
+            for (int round = 0; round < 1000 && plans < 30; round++)
+            {
+                int progressLevel = random.Next(gameData.Locations.Length);
+                Dictionary<Monster, int> inventory = [];
+                int size = random.Next(1, 26);
+                for (int i = 0; i < size; i++)
+                {
+                    inventory[monsters[random.Next(monsters.Length)]] = random.Next(1, 5);
+                }
+                Monster target = monsters[random.Next(monsters.Length)];
+                if (inventory.ContainsKey(target))
+                {
+                    continue;
+                }
+                Solution first = SolveWithLimit(gameData, inventory, target, progressLevel, SearchLimit);
+                // Plans of a few actions test little, and long ones are left out to keep the test short.
+                if (!first.IsShortest || first.Actions.Count is < 4 or > 120)
+                {
+                    continue;
+                }
+                plans++;
+                int scratchCost = gameData.SolverIndex.ScratchCosts[progressLevel][target.ID];
+                shortened += first.Actions.Count < scratchCost ? 1 : 0;
+                Dictionary<Monster, int> current = new(inventory);
+                List<GameAction> plan = first.Actions;
+                while (plan.Count > 0)
+                {
+                    string description = $"{target.Name} at level {progressLevel}, {plan.Count} actions left, before {Describe(plan[0])}";
+                    Apply(current, plan[0]);
+                    Solution known = SolveWithLimit(gameData, current, target, progressLevel, SearchLimit, plan.Count - 1);
+                    Assert.IsTrue(known.IsShortest, description);
+                    Assert.HasCount(plan.Count - 1, known.Actions, description);
+                    plan = known.Actions;
+                    actions++;
+                }
+                Assert.IsGreaterThan(0, current.GetValueOrDefault(target));
+            }
+            Assert.AreEqual(30, plans);
+            // Guards against plans that the inventory has no part in: those are the from-scratch plans of TestSolveAgreesWithItself.
+            Assert.IsGreaterThan(10, shortened);
+            Assert.IsGreaterThan(300, actions);
         }
 
         /// <summary>
@@ -586,7 +650,46 @@ namespace Tests
         }
 
         /// <summary>
-        /// Solves with both of the Solver's exact searches together, which is what Solve does, and with each of them on its own (see SolverUtils.ExactSearch).
+        /// Inputs of the second game that the count search (SolverUtils.ReducedSearch.CountSearch) has to get right for the Solver to answer at all, each a late Monster at an early location,
+        /// whose plan is hundreds of Syntheses that the inventory can shorten in a great many ways.
+        ///
+        /// The first three are plans that the Solver could not prove to be the shortest in 200 million search steps, which is seconds, and now proves in a few million.
+        /// What that took: going back to the top of the search whenever a better plan is found, and cuts there.
+        ///
+        /// The last two are from following a plan (TestSolveFollowsPlans): inventories that are one action further along a plan that the Solver had found, so that a plan of this length
+        /// was certain to exist, and the count search did not find it in 400 million steps. What that took: runs. A search that has come to its share of dead ends starts over
+        /// and decides differently, instead of going on from a first decision that was wrong.
+        ///
+        /// The limit is the one of the web app's second stage (PlannerEngine), so this is also a check that the site answers these with a proven plan in about a second.
+        /// A limit counts search steps and not time, so the test does not depend on the machine it runs on.
+        /// </summary>
+        [TestMethod]
+        [DataRow("Damniuni", 1, 139, "Bubble Slime x3; Slime Knight x3; Onion Slime x3; Sugarstar Slime x3; Mottle King Slime x1; Emperor Slime x4; Killer Gila x3; Noble Gasbagon x2; Crowgre x1; Chimaera x4; Beanie Meanie x3; Snowbird x3; Metal Scorpion x2; Orc x3; Vampire Cat x1; Red Mist x2; Killing Machine x3; Slaughtomaton x3; The Time Being x1; Hellbound Horror x1; Tyriant x3; Thespidor x3; Thespidor Revival x1; Dhoulmagus x1")]
+        [DataRow("Xenlon", 1, 471, "Bubble Slime x5; Mottle She-Slime x1; Alabast Dragon x5; Greygnarl x2; Smashin' Crab x6; Octopot x3; Palooka Prawn x4; Rotten Cotton x6; Notso Macho x1; Mohawker x4; String Fella x4; Hulagan x3; Minidemon x1; Hypothermion x5; Wrecktor x1; Pruslas x1; Pazuzu x6; Rottenweiler x6; Dullahan x6; Baramos x5")]
+        [DataRow("Zoma", 9, 772, "Bad Egg x1; Healslime x2; Sugarstar Slime x2; Scuttle Slime x1; Jester Slime x2; Indignus x2; Stark Raven x1; Octopot x2; Hades Condor x2; Platypunk x2; Napir x1; Ewwnicorn x2; Eyevory Tusk-Tusk x1; Purrgatroyd x2; Ticking Timeburrm x2; Freezing Fog x1; Bag o' Tricks x1; Dancing Flame x2; Penny Pincher x1; Mimic x1; Crystal Harmonyx x1; Winky x2; Gremlin x1; Hangelabra x1; Gryphon x2; Muddy Hand x1; Hellbound Hair-Raiser x2; Damniuni x2; Dhoulmagus x2; Eggsoskeleton-Man x1; Smirking Serpent x2")]
+        [DataRow("Nokturnus", 16, 288, "Mechan-o'-Wyrm x6; Will-o'-the-Whips x3; She-Slime x1; Exterminape x3; Overkilling Machine x3; Gangleclaw x1; Bad Apple x6; Skipper x1; Jasper Unbound x3; Krystalinda x3; Dracky x5; Gryphon x3; Pteranodon x3; Hangelabra x3; Thaumatosaurus x2; Prestidigitator x2; Stabosaur x4; Raptile x3; Tuffpoise x4; Silvapithecus x1; Stainless Scrapper x4; Firebird x4; Bomboulder x6; Sculptrice x2; Monolog x6; Fandangow x5; Infanticore x1")]
+        [DataRow("Calasmos", 11, 137, "Grim Rider x1; Cyber Slime x1; Razerburn x1; Slime Stack x2; Chimaera x1; Elysian Dragling x2; Rantingen Raven x1; Dancing Flame x1; Pruslas x1; Restless Armour x2; Mortamor x2; Armoured Scorpion x1; Rebjørn x1; Rhapthorne x2; Old Man of the Sea x2; Odd Cob x2; Delusionist x1; Mottle She-Slime x1; Great Sabrecub x1; Bludgerigar x1; Tentacular x1; Eggsoskeleton-Man x1; Bodkin Archer x1; Orochi x1; Marislime x1; Dark King Slime x1; Woebergine x1; The Dragonlord x2; Dragon Slime x1; Clobster x1; Wax Murderer x1; Don Mole x1; Professaurus x1; Diamond Slime x2; Drackyma x1; Stainless Scrapper x1; Bilhaw x1; Jowler x1; Gremlin x2; Freezing Fog x1; Teeny Sanguini x2; Winky x1; Coconut Slime x2; Drohl Drone x1; Cumulus Rex x2; Gem Slime x2; Great Dragon x1; Wight King x2; Soft Serve Spook x2; Bad Apple x1; Scarfish x1; Bjørn x1; Guaardvark x2; Wing Slime x2; Slionheart x1; Grincinerator x2; Überkilling Machine x2; Shadow x2; Splatypunk x1; Scruffy x1; Wyrtle x2; Dwight x1; Greater Platypink x1; Damniuni x2; Liege Lizard x1; Fuzzy x1; Mechan-o'-Wyrm x1; Pocus Poppet x1; Orgodemir x2; Grandpa Slime x2; Thespidor Revival x1; Blamara x2; Aamon x2; Green Dragon x2; Liquid Metal Slime x1; Hellion x1; Mottle Slime x2; Vegandragora x2; Robo'sun x1; Treeface x2; Fouler Jowler x1; Atlas x2; Warhog x1; Fandangow x1; Ramia x2; She-Slime x1; Peeper x1; Hammerhood x1; Healslime x1; Corpse Gladiator x1; Snail Slime x1; Marquis de Léon x2; Komodo x1; Soda Fiend x2; Greygnarl x2; Dark Slime x1; Ewwnicorn x1; Platypunk x1; Firn Fiend x1; Will-o'-the-Whips x2; Overkilling Machine x1; Killing Machine x1")]
+        public void TestSolveProvesLongPlans(string targetName, int progressLevel, int expectedLength, string owned)
+        {
+            GameData gameData = GetData(Game.Dqm4);
+            Monster target = gameData.MonsterNameToMonster[targetName];
+            Dictionary<Monster, int> inventory = [];
+            foreach (string entry in owned.Split("; "))
+            {
+                int at = entry.LastIndexOf(" x", StringComparison.Ordinal);
+                inventory[gameData.MonsterNameToMonster[entry[..at]]] = int.Parse(entry[(at + 2)..], CultureInfo.InvariantCulture);
+            }
+
+            Solution solution = SolveWithLimit(gameData, inventory, target, progressLevel, 30_000_000);
+            Assert.IsTrue(solution.IsShortest);
+            Assert.HasCount(expectedLength, solution.Actions);
+            AssertPlanWorks(gameData, inventory, target, progressLevel, solution.Actions);
+        }
+
+        /// <summary>
+        /// Solves with both of the Solver's exact searches together, which is what Solve does, and with each of them on its own (see SolverUtils.ExactSearch):
+        /// the label search with its labels stored both ways, and the count search without cuts to speak of and with every cut that it can make.
+        /// On its own the count search also starts over at every dead end, which it otherwise does so rarely that these games would not see it happen.
         /// Every one of them must prove its plan to be the shortest, so all plans must be equally long, and all must work. Returns the plan that Solve gives.
         /// </summary>
         private static List<GameAction> SolveEveryWay(GameData gameData, Dictionary<Monster, int> inventory, Monster target, int progressLevel, string description)
@@ -594,7 +697,7 @@ namespace Tests
             Solution solution = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue);
             Assert.IsTrue(solution.IsShortest, description);
             CollectionAssert.AreEqual(solution.Actions, Solve(gameData, inventory, target, progressLevel), description);
-            foreach (ExactSearch exactSearch in new[] { ExactSearch.Both, ExactSearch.Labels, ExactSearch.WideLabels, ExactSearch.Counts })
+            foreach (ExactSearch exactSearch in new[] { ExactSearch.Both, ExactSearch.Labels, ExactSearch.WideLabels, ExactSearch.Counts, ExactSearch.Cuts })
             {
                 Solution other = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue, exactSearch);
                 Assert.IsTrue(other.IsShortest, $"{description}, {exactSearch}");
@@ -618,12 +721,16 @@ namespace Tests
         ///
         /// The Syntheses of that search are the ones that are left after those that take hard Monsters without needing to are dropped, and every game is also the check on that step:
         /// what is left has to be what the rule says, with the rule and the hardness of the Monsters worked out here (HardMonsters.AssertSynthesesDropped).
+        ///
+        /// In the games of the second row most 2 ingredient recipes take two of one Monster (see TestSolveMatchesExhaustivePlans for what that is about).
         /// </summary>
         [TestMethod]
-        public void TestSolveMatchesBruteForce()
+        [DataRow(2026, 0)]
+        [DataRow(2027, 60)]
+        public void TestSolveMatchesBruteForce(int seed, int pairChance)
         {
             const int MaxDepth = 7;
-            Random random = new(2026);
+            Random random = new(seed);
             int compared = 0;
             int nonTrivial = 0;
             int hardPlans = 0;
@@ -632,7 +739,7 @@ namespace Tests
             int lostPlans = 0;
             for (int game = 0; game < 600; game++)
             {
-                GameData gameData = CreateRandomGame(random);
+                GameData gameData = CreateRandomGame(random, pairChance: pairChance);
                 Monster[] monsters = gameData.MonsterIdToMonster;
                 List<(int Result, int[] Ingredients)> allSyntheses = HardMonsters.AssertSynthesesDropped(gameData, $"game {game}");
                 List<(int Result, int[] Ingredients)> syntheses = HardMonsters.GetSyntheses(gameData.SolverIndex);
@@ -690,12 +797,24 @@ namespace Tests
         /// <summary>
         /// A second exactness test (again of every way to solve, see SolveEveryWay), with larger random games, larger inventories and much longer plans than the brute force search can handle.
         /// It is aimed at the hard case: plans that want more of the owned Monsters than the player owns, so that the Solver has to decide where to use them.
+        ///
+        /// In the last three rows a good part of the recipes take two of one Monster (pairChance, in percent). Such recipes are common in the real games, where any two members of a family
+        /// make something, and the first rows have next to none. They are what the two searches find hardest, each in its own way:
+        /// - The count search's program gets by on half a recipe wherever the player has one Monster left over of the two that a recipe takes, and then costs less than any plan does.
+        ///   That is what its cuts are for. In the first three rows together the count search makes fewer than a hundred cuts, and none of them from another cut.
+        ///   In the row with seed 782 alone it makes more than two hundred, half of them from other cuts.
+        /// - The label search missed plans in such games, until it was found out by these rows: where every Monster that it had to count was one that a plan cannot do without,
+        ///   it took its own stand-in for "one from the inventory" for a plan that made every other plan pointless. So it reported a longer plan as the shortest, or none at all.
+        ///   Game 173 of the row with seed 780 and game 284 of the row with seed 2000 are such games.
         /// </summary>
         [TestMethod]
-        [DataRow(777, 500, 9, 16, 30, 10, 28, 7)]
-        [DataRow(778, 10, 12, 20, 18, 20, 45, 9)]
-        [DataRow(779, 60, 10, 14, 12, 25, 50, 8)]
-        public void TestSolveMatchesExhaustivePlans(int seed, int games, int minMonsters, int maxMonsters, int scoutChance, int minSyntheses, int maxSyntheses, int maxOwnedTypes)
+        [DataRow(777, 500, 9, 16, 30, 10, 28, 7, 0)]
+        [DataRow(778, 10, 12, 20, 18, 20, 45, 9, 0)]
+        [DataRow(779, 60, 10, 14, 12, 25, 50, 8, 0)]
+        [DataRow(780, 300, 9, 16, 30, 10, 28, 7, 40)]
+        [DataRow(782, 100, 10, 14, 12, 25, 50, 8, 50)]
+        [DataRow(2000, 300, 7, 11, 10, 10, 22, 6, 80)]
+        public void TestSolveMatchesExhaustivePlans(int seed, int games, int minMonsters, int maxMonsters, int scoutChance, int minSyntheses, int maxSyntheses, int maxOwnedTypes, int pairChance)
         {
             const int MaxCost = 60;
             Random random = new(seed);
@@ -705,7 +824,7 @@ namespace Tests
             int hardPlans = 0;
             for (int game = 0; game < games; game++)
             {
-                GameData gameData = CreateRandomGame(random, minMonsters, maxMonsters, scoutChance, minSyntheses, maxSyntheses);
+                GameData gameData = CreateRandomGame(random, minMonsters, maxMonsters, scoutChance, minSyntheses, maxSyntheses, pairChance);
                 Monster[] monsters = gameData.MonsterIdToMonster;
                 HardMonsters.AssertSynthesesDropped(gameData, $"game {game}");
                 for (int query = 0; query < 6; query++)
@@ -897,8 +1016,9 @@ namespace Tests
         /// <summary>
         /// A small made up game: a handful of Monsters of two families and three ranks, two locations, and random recipes of every shape.
         /// One in four of the Monsters that can be scouted is hard to scout, and the ones that can neither be scouted nor made are specially obtained, so there are hard Monsters of every kind.
+        /// With a pairChance, that many in a hundred of the 2 ingredient recipes take the same ingredient twice.
         /// </summary>
-        private static GameData CreateRandomGame(Random random, int minMonsters = 6, int maxMonsters = 10, int scoutChance = 45, int minSyntheses = 4, int maxSyntheses = 12)
+        private static GameData CreateRandomGame(Random random, int minMonsters = 6, int maxMonsters = 10, int scoutChance = 45, int minSyntheses = 4, int maxSyntheses = 12, int pairChance = 0)
         {
             const int familyCount = 2;
             const int rankCount = 3;
@@ -961,7 +1081,8 @@ namespace Tests
                 else
                 {
                     int parent1 = Ingredient();
-                    int parent2 = Ingredient();
+                    // Without a pair chance nothing is drawn for it, so that the games of the tests that have none stay what they were.
+                    int parent2 = pairChance > 0 && random.Next(100) < pairChance ? parent1 : Ingredient();
                     synthesesJson.Add(new MonsterSynthesisJson(i + 1, result, parent1, parent2, null, null, null, null));
                 }
             }
