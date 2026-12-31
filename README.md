@@ -19,7 +19,7 @@ Everything runs in the browser. There is no server, and nothing you enter leaves
 
 - `Yggdrasil/` is a class library with the game data (json, embedded) and the solver. `SolverUtils.Solve` is a pure function that returns a shortest plan; see the comments in `Main/SolverUtils.cs` for how, and why the answer is exact. Which recipes it may use is decided when the data is loaded (`Main/SolverIndexUtils.cs`).
 - `WebApp/` is a Blazor WebAssembly app. The solver runs in a web worker, so the page never waits for it. Changes go into a channel that holds one job (a newer one replaces a waiting one), and a single loop feeds the solver from it.
-- `Tests/` checks the data against exact counts and the solver against brute-force searches.
+- `Tests/` checks the data against exact counts, and the solver against brute-force searches and against itself on random made-up games (`CLAUDE.md` says how to run those for hours).
 
 `CLAUDE.md` describes the architecture in more detail.
 

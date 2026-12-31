@@ -61,6 +61,7 @@ namespace Yggdrasil.Main
         /// <summary>
         /// Solves a request. The GameData has to be the one of the request's game.
         /// Monsters that the game does not have and counts below 1 are ignored, and the progress level is clamped, the way the Solver does.
+        /// A request with a search limit below 0 or without an inventory is taken for one with a limit of 0 or an empty inventory: whatever the json was, there is an answer.
         /// </summary>
         public static PlanResponse Plan(GameData gameData, PlanRequest request)
         {
@@ -81,17 +82,20 @@ namespace Yggdrasil.Main
             Monster target = monsters[request.TargetId];
             int level = Math.Clamp(request.ProgressLevel, 0, levelCount - 1);
 
+            // A request comes in as json, which can leave out what the record promises to have.
+            int[] inventoryIds = request.InventoryIds ?? [];
+            int[] inventoryCounts = request.InventoryCounts ?? [];
             Dictionary<Monster, int> inventory = [];
-            for (int i = 0; i < Math.Min(request.InventoryIds.Length, request.InventoryCounts.Length); i++)
+            for (int i = 0; i < Math.Min(inventoryIds.Length, inventoryCounts.Length); i++)
             {
-                int monsterId = request.InventoryIds[i];
-                if (monsterId >= 0 && monsterId < monsters.Length && request.InventoryCounts[i] > 0)
+                int monsterId = inventoryIds[i];
+                if (monsterId >= 0 && monsterId < monsters.Length && inventoryCounts[i] > 0)
                 {
-                    inventory[monsters[monsterId]] = (int)Math.Min(int.MaxValue, (long)inventory.GetValueOrDefault(monsters[monsterId]) + request.InventoryCounts[i]);
+                    inventory[monsters[monsterId]] = (int)Math.Min(int.MaxValue, (long)inventory.GetValueOrDefault(monsters[monsterId]) + inventoryCounts[i]);
                 }
             }
 
-            Solution solution = SolveWithLimit(gameData, inventory, target, level, request.SearchLimit, request.KnownLength);
+            Solution solution = SolveWithLimit(gameData, inventory, target, level, Math.Max(0, request.SearchLimit), request.KnownLength);
             List<PlanStep> steps = solution.Actions.Select(action => ToStep(gameData, action)).ToList();
             bool targetOwned = inventory.ContainsKey(target);
             int scratchCost = index.ScratchCosts[level][target.ID];

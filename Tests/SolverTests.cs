@@ -18,7 +18,7 @@ using static Yggdrasil.Main.SolverUtils;
 namespace Tests
 {
     [TestClass]
-    public sealed class SolverTests
+    public sealed partial class SolverTests
     {
         private static readonly Lazy<GameData> s_gameData = new(() => GameDataUtils.GetGameData(Game.Dqm3));
         private static readonly Lazy<GameData> s_dqm4 = new(() => GameDataUtils.GetGameData(Game.Dqm4));
@@ -689,7 +689,8 @@ namespace Tests
         /// <summary>
         /// Solves with both of the Solver's exact searches together, which is what Solve does, and with each of them on its own (see SolverUtils.ExactSearch):
         /// the label search with its labels stored both ways, and the count search without cuts to speak of and with every cut that it can make.
-        /// On its own the count search also starts over at every dead end, which it otherwise does so rarely that these games would not see it happen.
+        /// With every cut, the count search also starts over at every dead end, which it otherwise does so rarely that these games would not see it happen.
+        /// The last way is a count search that is left with the work and then breaks down, so that the label search has to take over from wherever that was.
         /// Every one of them must prove its plan to be the shortest, so all plans must be equally long, and all must work. Returns the plan that Solve gives.
         /// </summary>
         private static List<GameAction> SolveEveryWay(GameData gameData, Dictionary<Monster, int> inventory, Monster target, int progressLevel, string description)
@@ -697,7 +698,7 @@ namespace Tests
             Solution solution = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue);
             Assert.IsTrue(solution.IsShortest, description);
             CollectionAssert.AreEqual(solution.Actions, Solve(gameData, inventory, target, progressLevel), description);
-            foreach (ExactSearch exactSearch in new[] { ExactSearch.Both, ExactSearch.Labels, ExactSearch.WideLabels, ExactSearch.Counts, ExactSearch.Cuts })
+            foreach (ExactSearch exactSearch in new[] { ExactSearch.Both, ExactSearch.Labels, ExactSearch.WideLabels, ExactSearch.Counts, ExactSearch.Cuts, ExactSearch.BrokenCounts })
             {
                 Solution other = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue, exactSearch);
                 Assert.IsTrue(other.IsShortest, $"{description}, {exactSearch}");

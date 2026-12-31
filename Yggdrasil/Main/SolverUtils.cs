@@ -56,7 +56,14 @@ namespace Yggdrasil.Main
         /// </summary>
         /// <param name="Actions">The actions that the player has to do, in order. Empty if the target is already owned, or if no way to get it was found.</param>
         /// <param name="IsShortest">True if Actions is proven to be the shortest possible list (or, when it is empty, that the target is owned or impossible to get). False if the search limit was reached first, in which case Actions is the best list that was found.</param>
-        public sealed record Solution(List<GameAction> Actions, bool IsShortest);
+        public sealed record Solution(List<GameAction> Actions, bool IsShortest)
+        {
+            /// <summary>
+            /// For the tests. True if the search stopped without its proof because the label search was left alone with an input whose costs are beyond it (ReducedSearch.LabelsCapped).
+            /// That is the one way in which a search without a limit ends without a proof.
+            /// </summary>
+            internal bool LabelsCapped { get; init; }
+        }
 
         // Labels of up to this many bits are packed into one value (see ReducedSearch.Bits128). A search whose labels would need more is left to the count search.
         private const int PackedLabelBits = 128;
@@ -68,6 +75,15 @@ namespace Yggdrasil.Main
         private const int LabelsPerNodeFactor = 4;
         // The exact searches take turns. A turn of the first round is this many search steps, and every next round is this many times longer. See SolveWithLimit.
         private const long FirstSlice = 100_000;
+
+        /// <summary>
+        /// The longest turn that the label search gets while there is a count search to take over. A label search keeps every label that it makes until it is done,
+        /// so the memory that a turn takes grows with the turn: about 1.3 megabytes for a million steps, which makes this a third of a gigabyte.
+        /// A search that takes turns of this length and does not get done is an input that the label search cannot do, and one of a kind that was not seen in a quarter of a million
+        /// inputs of the real games: it comes after more than half a minute of searching. From there on the count search, which needs no more memory as it goes on, searches alone.
+        /// Without this a search without a limit that does not end takes memory until there is none left, in a browser too.
+        /// </summary>
+        private const long MaxLabelTurn = 1L << 28;
         private const int SliceFactor = 2;
 
         /// <summary>
@@ -76,7 +92,7 @@ namespace Yggdrasil.Main
         /// The actions are ordered such that SynthActions are done as early as possible. This is because scouting the same Monster gets harder in the game, the more copies of that Monster the player already has in their inventory.
         /// A Monster that the player owns goes into the first action that wants one of its kind (see PlanTree.ToActions).
         /// If the targetMonster is already in the inventory, returns an empty list.
-        /// If the targetMonster cannot be created at the current progressLevel, also returns an empty list.
+        /// If the targetMonster cannot be created at the current progressLevel, also returns an empty list. (So does a target that would take more than MaxPlanLength actions.)
         /// An example of this: Metal King Slime cannot be made at the start of the game, as Metal Slimes cannot be scouted at progressLevel 0. However, Metal Slimes can be scouted at later progressLevels.
         ///
         /// The list is always the shortest possible one: this is SolveWithLimit without a search limit.
@@ -125,6 +141,20 @@ namespace Yggdrasil.Main
         /// after the player has done the first action of the list, like the web app: the answer is then the rest of the list, in the same order, for every list
         /// that came out of the from-scratch plan. (Where the player's Monsters open up other ways to the target, the searches of steps 3 and 4 return the first shortest plan
         /// that they come across, and after an action that can be another plan of the same length.)
+        ///
+        /// What it does when an input is beyond it:
+        /// The answer is never wrong about itself: a list that is not proven to be the shortest is not said to be. With a search limit, that is whatever list the search had when the limit came.
+        /// Without one the search goes on until it has its proof, which for an inventory far larger than a player's can be longer than anyone waits (with five of each of 160 kinds of Monster,
+        /// a plan of 3337 actions was still without its proof after two billion steps). It ends without a proof only where both searches are out of their depth at once.
+        /// Each of these limits is there because an input that was beyond the Solver once got a wrong answer, or took the process down:
+        /// - A plan has at most MaxPlanLength actions. A target that takes more is one that cannot be made.
+        /// - The label search counts a cost that can be many times the length of a plan, and where that is more than it can hold, it says that it is not complete (LabelSearch.TooCostly).
+        ///   Its turns also stop growing where its memory would (MaxLabelTurn). The count search then proves alone.
+        /// - The count search is left out where its table would be too large (ReducedSearch.MaxCountNodes), and it can give up when its arithmetic breaks down.
+        ///   The label search then proves alone, with labels as wide as it takes.
+        /// - Nothing here follows a plan down by recursion, so a plan can be as deep as it is long (PlanTree.ExpandFromScratch).
+        /// So a list without its proof, from a search without a limit, means that both searches were out of their depth at once. In the real games neither ever is:
+        /// their longest plan from nothing has 4881 actions and is 19 Monsters deep, and the larger of them has 580 Monsters.
         /// </summary>
         /// <param name="gameData">A record containing pre-computed data structures designed to make this method fast.</param>
         /// <param name="inventory">Contains the monsters the player currently has. I.e. 2 King Slimes, 1 Slime, 3 Platypunks</param>
@@ -141,6 +171,16 @@ namespace Yggdrasil.Main
         /// What to pass to SolveWithLimit as the known length by a caller that does not know it.
         /// </summary>
         public const int UnknownLength = -1;
+
+        /// <summary>
+        /// The most actions that a plan can have. A target that takes more counts as one that cannot be made, by Solve and by SolveWithLimit: there is no plan for it,
+        /// and where this file says that no shorter plan exists, or none at all, plans that are longer than this are not what is meant.
+        ///
+        /// The searches work with costs in parts of an action that have to fit in an int, and this is how far that goes. It is far from any plan of the real games:
+        /// the longest of those that starts from nothing has 4881 actions. What it is there for is a game that someone made up, in which a plan can have millions of actions:
+        /// no answer is worth the memory that such a list takes, and an answer that cannot be right about it should not be given at all.
+        /// </summary>
+        public const int MaxPlanLength = ReducedSearch.MaxActions - 1;
 
         /// <summary>
         /// SolveWithLimit for a caller that already knows how many actions the shortest list has, but not the list itself.
@@ -184,16 +224,22 @@ namespace Yggdrasil.Main
             WideLabels,
 
             /// <summary>
-            /// The count search only, and without the steps that look for a first plan before it. Its runs are as short as they can be: it starts over at every dead end
-            /// (see ReducedSearch.CountSearch). Normally a run only ends after several, which few searches ever come to.
+            /// The count search only, and without the steps that look for a first plan before it.
             /// </summary>
             Counts,
 
             /// <summary>
-            /// Like Counts, and with every cut that the count search can make at the top of its search, kept whether it helps or not.
-            /// Normally it only makes cuts when a proof is all that is missing, and takes back the ones that do not help, so few searches ever have any.
+            /// Like Counts, with what the count search otherwise does too rarely for a small input to see it happen (see ReducedSearch.CountSearch):
+            /// every cut that it can make at the top of its search, kept whether it helps or not, and a new run at every dead end.
             /// </summary>
             Cuts,
+
+            /// <summary>
+            /// Both searches, as an input goes that the label search leaves to the count search (as it does one whose labels are too wide to be packed),
+            /// where the count search then gives up after a few steps, the way it does when its arithmetic breaks down. Neither happens to a small input, and the two together next to never.
+            /// Whatever the count search had got to by then has to hold, and the label search has to take over and finish alone, with labels as wide as it takes.
+            /// </summary>
+            BrokenCounts,
         }
 
         /// <summary>
@@ -216,12 +262,13 @@ namespace Yggdrasil.Main
 
             SolverIndex index = gameData.SolverIndex;
             int monsterCount = index.MonsterCount;
-            int level = Math.Clamp(progressLevel, 0, index.AcquireKinds.Length - 1);
             int target = targetMonster.ID;
-            if (target < 0 || target >= monsterCount)
+            if (target < 0 || target >= monsterCount || index.AcquireKinds.Length == 0)
             {
+                // Not a Monster of this game, or a game without a single location: nothing to plan with.
                 return new Solution([], true);
             }
+            int level = Math.Clamp(progressLevel, 0, index.AcquireKinds.Length - 1);
 
             int[] owned = new int[monsterCount];
             foreach ((Monster monster, int count) in inventory)
@@ -237,7 +284,7 @@ namespace Yggdrasil.Main
             }
 
             int[] scratchCosts = index.ScratchCosts[level];
-            if (knownLength < 0 || knownLength >= Unobtainable)
+            if (knownLength < 0 || knownLength > MaxPlanLength)
             {
                 // Not a length that a plan can have.
                 knownLength = UnknownLength;
@@ -251,7 +298,7 @@ namespace Yggdrasil.Main
             // Without this the search would be free to return any other plan of that length, and the steps would change under the player's hands.
             PlanTree? preferredPlan = null;
             int preferredCost = Unobtainable;
-            if (scratchCosts[target] != Unobtainable)
+            if (scratchCosts[target] <= MaxPlanLength)
             {
                 preferredPlan = new PlanTree(gameData, level);
                 preferredPlan.ExpandFromScratch(preferredPlan.Add(target, PlanTree.NoParent), (int[])owned.Clone());
@@ -264,8 +311,9 @@ namespace Yggdrasil.Main
             }
 
             int[] relaxedCosts = index.ComputeRelaxedCosts(scratchCosts, owned);
-            if (relaxedCosts[target] == Unobtainable)
+            if (relaxedCosts[target] > MaxPlanLength)
             {
+                // No plan, or none that is short enough to count as one (MaxPlanLength).
                 return new Solution([], true);
             }
 
@@ -273,7 +321,21 @@ namespace Yggdrasil.Main
             // and with Monsters of that plan in the inventory it is shorter, which leaves the searches less to look at.
             int bestCost = preferredCost;
             PlanTree? bestPlan = preferredPlan;
+            List<GameAction>? bestActions = null;
             int lowerBound = relaxedCosts[target];
+            bool labelsCapped = false;
+
+            // Takes a plan that a search found for the best one. What the plan costs is the length of its list of actions, and that can be less than what the search took it for:
+            // a search that is not exact can make a Monster out of a Monster of its own kind by a detour, and the list does without the detour, because it is put together from
+            // what is on hand (PlanTree.ToActions). Left at the search's number, such a plan would be searched on from as if it were longer than it is,
+            // and would not be known for what it is by a caller who knows the length.
+            void Take(PlanTree plan, int cost)
+            {
+                List<GameAction> actions = plan.ToActions();
+                bestPlan = plan;
+                bestActions = actions;
+                bestCost = Math.Min(cost, actions.Count);
+            }
 
             // True as long as there is something to search for: a plan that is shorter than the best one so far may exist.
             // With a known length there is none once the best plan has that length. A search only ever replaces the best plan by a shorter one,
@@ -286,7 +348,7 @@ namespace Yggdrasil.Main
                 bool[] trackedMonsters = new bool[monsterCount];
                 int[] monsterPrices = new int[monsterCount];
                 int packedBits = exactSearch == ExactSearch.WideLabels ? 0 : PackedLabelBits;
-                bool useCounts = exactSearch is ExactSearch.Both or ExactSearch.Counts or ExactSearch.Cuts;
+                bool useCounts = exactSearch is ExactSearch.Both or ExactSearch.Counts or ExactSearch.Cuts or ExactSearch.BrokenCounts;
                 bool countsOnly = exactSearch is ExactSearch.Counts or ExactSearch.Cuts;
                 long limitLeft = searchLimit;
                 ReducedSearch search = new(gameData, level, owned, relaxedCosts, target, bestCost, packedBits, trackedMonsters, monsterPrices);
@@ -301,8 +363,7 @@ namespace Yggdrasil.Main
                     int countBound = (int)Math.Min(search.CountBound, bestCost);
                     if (better)
                     {
-                        bestCost = search.BestCost;
-                        bestPlan = search.BestPlan;
+                        Take(search.BestPlan!, search.BestCost);
                     }
                     lowerBound = search.Complete ? bestCost : Math.Max(lowerBound, Math.Min(countBound, bestCost));
                     return better;
@@ -324,8 +385,7 @@ namespace Yggdrasil.Main
                     search.Dive(bestCost);
                     if (search.BestPlan != null)
                     {
-                        bestCost = search.BestCost;
-                        bestPlan = search.BestPlan;
+                        Take(search.BestPlan, search.BestCost);
                     }
                 }
 
@@ -338,6 +398,7 @@ namespace Yggdrasil.Main
                 long turnLeft = slice;
                 bool countTurn = false;
                 bool labelsFit = true;
+                bool labelsTooLong = false;
                 int width = FirstLabelsPerNode;
                 long goalWork = 0;
                 while (Open() && limitLeft > 0)
@@ -359,15 +420,14 @@ namespace Yggdrasil.Main
 
                     // The label search leaves a search whose labels do not fit in a packed value to the count search (see PackedLabelBits), as long as there is a count search to leave it to.
                     bool counting = useCounts && !search.CountFailed;
-                    int maxBits = counting ? PackedLabelBits : int.MaxValue;
+                    int maxBits = !counting ? int.MaxValue : exactSearch == ExactSearch.BrokenCounts ? 0 : PackedLabelBits;
                     if (!narrowed)
                     {
                         // A narrow label search. It is fast, and usually finds a plan that is the shortest one, or close to it.
                         narrowed = true;
                         if (search.Improve(bestCost, NarrowLabelsPerNode, Math.Min(limitLeft, NarrowSearchLimit), lowerBound, maxBits))
                         {
-                            bestCost = search.BestCost;
-                            bestPlan = search.BestPlan;
+                            Take(search.BestPlan!, search.BestCost);
                         }
                         limitLeft -= Math.Min(limitLeft, search.Work);
                         if (search.Complete)
@@ -375,7 +435,7 @@ namespace Yggdrasil.Main
                             // The search left nothing out after all.
                             lowerBound = bestCost;
                         }
-                        labelsFit = search.LabelBits <= maxBits;
+                        labelsFit = search.LabelBits <= maxBits && !search.LabelsCapped;
                         continue;
                     }
                     if (!search.Tuned && (labelsFit || !counting))
@@ -388,7 +448,7 @@ namespace Yggdrasil.Main
 
                     // Two exact searches take turns: the label search and the count search. Each is fast where the other is slow, and it is hard to tell beforehand which one it will be.
                     // A turn is an amount of work, which doubles every round. So the total work is never much more than a few times that of the faster search.
-                    if (counting && (countTurn || !labelsFit))
+                    if (counting && (countTurn || !labelsFit || labelsTooLong))
                     {
                         if (!CountTurn(slice, true))
                         {
@@ -398,6 +458,14 @@ namespace Yggdrasil.Main
                             turnLeft = slice;
                         }
                         continue;
+                    }
+
+                    if (search.LabelsCapped)
+                    {
+                        // The label search cannot do this input, and there is no count search to leave it to. The best plan stays unproven.
+                        // (Labels that were only too wide for a search that had a count search beside it are another matter: without one, the label search takes them as wide as they are.)
+                        labelsCapped = true;
+                        break;
                     }
 
                     // An exact label search for a plan of at most "goal" actions. The goal starts at the lower bound: a search for cheap plans only is a small search.
@@ -411,18 +479,19 @@ namespace Yggdrasil.Main
                     int costToBeat = goal >= ReducedSearch.MaxActions ? bestCost : (int)goal + 1;
                     // The search for a goal starts narrow and gets wider, until it finds a plan or has left nothing out. A narrow search that fails is cheap next to the wide one that follows it,
                     // and a plan that exists is usually found long before the search is wide enough to be exact.
-                    long budget = counting ? Math.Min(limitLeft, turnLeft) : limitLeft;
+                    long budget = counting ? Math.Min(Math.Min(limitLeft, turnLeft), MaxLabelTurn) : limitLeft;
                     bool found = search.Improve(costToBeat, width, budget, lowerBound, maxBits);
                     bool complete = search.Complete;
                     bool stopped = search.Work >= budget;
-                    labelsFit = search.LabelBits <= maxBits;
+                    labelsFit = search.LabelBits <= maxBits && !search.LabelsCapped;
+                    // A label search that was given the longest turn there is and did not get done is not given another one (MaxLabelTurn).
+                    labelsTooLong |= counting && stopped && budget >= MaxLabelTurn;
                     goalWork += search.Work;
                     limitLeft -= Math.Min(limitLeft, search.Work);
                     turnLeft -= Math.Min(turnLeft, search.Work);
                     if (found)
                     {
-                        bestCost = search.BestCost;
-                        bestPlan = search.BestPlan;
+                        Take(search.BestPlan!, search.BestCost);
                     }
                     if (complete && found)
                     {
@@ -458,9 +527,10 @@ namespace Yggdrasil.Main
             {
                 bestCost = preferredCost;
                 bestPlan = preferredPlan;
+                bestActions = null;
             }
             bool isShortest = lowerBound >= bestCost || bestCost == knownLength;
-            return new Solution(bestPlan == null ? [] : bestPlan.ToActions(), isShortest);
+            return new Solution(bestActions ?? (bestPlan == null ? [] : bestPlan.ToActions()), isShortest) { LabelsCapped = labelsCapped };
         }
 
         /// <summary>
@@ -535,6 +605,8 @@ namespace Yggdrasil.Main
             private readonly List<int> parents = [];
             private readonly List<int> synths = [];
             private readonly List<byte> kinds = [];
+            // The nodes that ExpandFromScratch has still to fill in. Empty between calls.
+            private readonly Stack<int> open = new();
 
             public int Add(int monster, int parent)
             {
@@ -574,45 +646,47 @@ namespace Yggdrasil.Main
             /// <summary>
             /// Fills in the cheapest way to get the node's Monster without using the inventory.
             /// </summary>
-            public void ExpandFromScratch(int node)
-            {
-                int synthId = index.ScratchSynths[level][monsters[node]];
-                if (synthId == NoSynthesis)
-                {
-                    Acquire(node);
-                    return;
-                }
-                Synthesize(node, synthId);
-                for (int i = index.SynthIngredientStarts[synthId]; i < index.SynthIngredientStarts[synthId + 1]; i++)
-                {
-                    ExpandFromScratch(Add(index.SynthIngredients[i], node));
-                }
-            }
+            public void ExpandFromScratch(int node) => ExpandFromScratch(node, null);
 
             /// <summary>
             /// Fills in the cheapest way to get the node's Monster without using the inventory, except that a Monster of which "left" still has one is taken from there.
+            /// The tree is read from the top down and a Monster's ingredients in their order, so what is left goes to the places that the plan comes to first.
+            ///
+            /// Not by recursion, here or anywhere else that follows a plan down: a plan can be nearly as deep as it is long (a chain, in which every Monster is made from the one before it),
+            /// and a stack only takes some thousands of calls. The process ends when it runs out, which nothing can catch.
             /// </summary>
             /// <param name="node"></param>
-            /// <param name="left">How many of each Monster the inventory still has, by Monster ID. What the plan takes is subtracted.</param>
-            public void ExpandFromScratch(int node, int[] left)
+            /// <param name="left">How many of each Monster the inventory still has, by Monster ID, or null for none. What the plan takes is subtracted.</param>
+            public void ExpandFromScratch(int node, int[]? left)
             {
-                int monster = monsters[node];
-                if (left[monster] > 0)
+                open.Push(node);
+                while (open.Count > 0)
                 {
-                    left[monster]--;
-                    TakeFromInventory(node);
-                    return;
-                }
-                int synthId = index.ScratchSynths[level][monster];
-                if (synthId == NoSynthesis)
-                {
-                    Acquire(node);
-                    return;
-                }
-                Synthesize(node, synthId);
-                for (int i = index.SynthIngredientStarts[synthId]; i < index.SynthIngredientStarts[synthId + 1]; i++)
-                {
-                    ExpandFromScratch(Add(index.SynthIngredients[i], node), left);
+                    node = open.Pop();
+                    int monster = monsters[node];
+                    if (left != null && left[monster] > 0)
+                    {
+                        left[monster]--;
+                        TakeFromInventory(node);
+                        continue;
+                    }
+                    int synthId = index.ScratchSynths[level][monster];
+                    if (synthId == NoSynthesis)
+                    {
+                        Acquire(node);
+                        continue;
+                    }
+                    Synthesize(node, synthId);
+                    int firstChild = monsters.Count;
+                    for (int i = index.SynthIngredientStarts[synthId]; i < index.SynthIngredientStarts[synthId + 1]; i++)
+                    {
+                        Add(index.SynthIngredients[i], node);
+                    }
+                    // Pushed last to first, so that the first ingredient and everything below it is read before the second.
+                    for (int child = monsters.Count - 1; child >= firstChild; child--)
+                    {
+                        open.Push(child);
+                    }
                 }
             }
 
@@ -874,6 +948,10 @@ namespace Yggdrasil.Main
             private const int OptionAcquire = -3;
             private const int OptionNone = -4;
             private const int MaxIngredients = 4;
+            // The most Monsters that a reduced graph can have for the count search to work on it. That search keeps a table of the square of that number (CountProgram's inverse),
+            // which is 3 megabytes for the 580 Monsters of the larger of the real games, 32 megabytes here, and 7 gigabytes for a made up game of 30000.
+            // A graph that is larger is left to the label search, as if the count search had given up (CountFailed).
+            private const int MaxCountNodes = 2048;
             private const int TakeBits = 0;
             private const int AcquireBits = 1;
             private const int GoalBits = 2;
@@ -982,6 +1060,12 @@ namespace Yggdrasil.Main
 
 
             public long Work { get; private set; }
+
+            /// <summary>
+            /// True once a label search has left out a plan for costing more than a label can hold (LabelSearch.TooCostly). From then on the label search cannot prove anything for this input.
+            /// </summary>
+            public bool LabelsCapped { get; private set; }
+
             /// <summary>
             /// The number of bits that the labels of the last label search needed. See SlotLayout.
             /// </summary>
@@ -1088,8 +1172,11 @@ namespace Yggdrasil.Main
                             {
                                 int ingredient = ingredientsOfSynths[j];
                                 int relaxed = relaxedCosts[ingredient];
-                                if (relaxed == Unobtainable)
+                                if (relaxed == Unobtainable || ingredient == target)
                                 {
+                                    // A Synthesis that takes the target is never part of a shortest plan: by then the player has the target, and the plan could have ended there.
+                                    // Left in, it would give the searches plans that make the target on the way to the target, whose list of actions ends where the first one is made:
+                                    // a plan that is shorter than the search thinks.
                                     return;
                                 }
                                 lower += relaxed;
@@ -1151,7 +1238,7 @@ namespace Yggdrasil.Main
                             int y = ingredientsOfSynths[position + 1];
                             int relaxedX = relaxedCosts[x];
                             int relaxedY = relaxedCosts[y];
-                            if (relaxedX == Unobtainable || relaxedY == Unobtainable)
+                            if (relaxedX == Unobtainable || relaxedY == Unobtainable || x == target || y == target)
                             {
                                 continue;
                             }
@@ -1247,6 +1334,7 @@ namespace Yggdrasil.Main
 
                 costPruned = anyPruned;
                 nodeCount = monsters.Count;
+                CountFailed = nodeCount > MaxCountNodes;
                 nodeMonsters = monsters.ToArray();
                 nodeRecipeStarts = starts.ToArray();
                 nodeRecipeEnds = ends.ToArray();
@@ -1314,6 +1402,11 @@ namespace Yggdrasil.Main
                 BestCost = costToBeat;
             }
 
+            // True if the last Relax came to a recipe that costs more than a cost can hold (Infinite), and took it for one that cannot be used.
+            private bool relaxOverflowed;
+            // True if the last label search was not run because the prices are too high for it (LabelSearch.PricesTooHigh).
+            private bool pricesTooHigh;
+
             /// <summary>
             /// Computes the cheapest cost of every node when each node's inventory source costs sources[node] per use, in unlimited supply (Infinite if it has none).
             /// Nodes are finalized cheapest first. A recipe is priced once all of its ingredients are final.
@@ -1323,6 +1416,7 @@ namespace Yggdrasil.Main
                 queue.Clear();
                 Array.Clear(finalized);
                 finalCount = 0;
+                relaxOverflowed = false;
                 for (int node = 0; node < nodeCount; node++)
                 {
                     int cost = Infinite;
@@ -1380,6 +1474,7 @@ namespace Yggdrasil.Main
                         }
                         if (!ready || sum >= Infinite)
                         {
+                            relaxOverflowed |= ready;
                             continue;
                         }
                         if (sum < nodeCosts[result])
@@ -1688,7 +1783,8 @@ namespace Yggdrasil.Main
             /// </summary>
             public void Dive(int costToBeat)
             {
-                BestCost = costToBeat;
+                // Where there is no plan to beat, a plan still has to be short enough to be one (MaxPlanLength).
+                BestCost = Math.Min(costToBeat, MaxActions);
                 BestPlan = null;
                 choices.Clear();
                 costCache.Clear();
@@ -1942,6 +2038,7 @@ namespace Yggdrasil.Main
 
             /// <summary>
             /// True once the count search has given up for good: its arithmetic could not solve one of its programs. That is no reason to doubt what it found before.
+            /// True from the start if the graph is too large for a count search (MaxCountNodes).
             /// </summary>
             public bool CountFailed { get; private set; }
 
@@ -2004,7 +2101,7 @@ namespace Yggdrasil.Main
                 BestCost = costToBeat;
                 BestPlan = null;
                 Pruned = true;
-                countSearch ??= new CountSearch(this, costToBeat, everyCut: mode == ExactSearch.Cuts, shortRuns: mode is ExactSearch.Counts or ExactSearch.Cuts);
+                countSearch ??= new CountSearch(this, costToBeat, everyCut: mode == ExactSearch.Cuts, shortRuns: mode == ExactSearch.Cuts, breaksDown: mode == ExactSearch.BrokenCounts);
                 countSearch.Beat(costToBeat);
                 long before = countSearch.Work;
                 PlanTree? plan = countSearch.Run(goodEnough, maxWork >= long.MaxValue - before ? long.MaxValue : before + maxWork, topWork >= long.MaxValue - before ? long.MaxValue : before + topWork);
@@ -2048,7 +2145,8 @@ namespace Yggdrasil.Main
             /// what is missing: after a plan has been found, or when the bound is within CutGap of the goal. A round of cuts that does not raise the cost of the program's solution is taken back,
             /// and ends the cutting until the goal goes down again, or until a run begins that is longer than every run before it.
             ///
-            /// For the tests: with everyCut, every round is made and kept, so that the cuts themselves are what is checked, and with shortRuns a run ends at its first dead end.
+            /// For the tests: with everyCut, every round is made and kept, so that the cuts themselves are what is checked, with shortRuns a run ends at its first dead end,
+            /// and with breaksDown the search fails after a few steps.
             /// </summary>
             private sealed class CountSearch
             {
@@ -2062,7 +2160,9 @@ namespace Yggdrasil.Main
                 // The dead ends that the first run of the search may come to before it is given up. See the summary.
                 private const int FirstDeadEnds = 4;
                 private readonly bool everyCut;
+                private readonly bool breaksDown;
                 private readonly int firstDeadEnds;
+                private int stepsBeforeBreakdown;
                 private long goal;
                 private bool rootSolved;
                 private int cutRounds;
@@ -2074,9 +2174,10 @@ namespace Yggdrasil.Main
                 private long runs;
                 private long deadEnds;
 
-                public CountSearch(ReducedSearch graph, int costToBeat, bool everyCut, bool shortRuns)
+                public CountSearch(ReducedSearch graph, int costToBeat, bool everyCut, bool shortRuns, bool breaksDown)
                 {
                     this.everyCut = everyCut;
+                    this.breaksDown = breaksDown;
                     firstDeadEnds = shortRuns ? 1 : FirstDeadEnds;
                     // Where no plan is known, any plan will do, and no plan has more than MaxActions actions.
                     goal = costToBeat >= MaxActions ? MaxActions - 1 : costToBeat - 1;
@@ -2194,6 +2295,11 @@ namespace Yggdrasil.Main
                         if (outcome == CountProgram.Paused)
                         {
                             break;
+                        }
+                        // For the tests: a search that fails for no reason, after a number of steps that differs from one input to the next.
+                        if (breaksDown && ++stepsBeforeBreakdown > program.Structural % 4)
+                        {
+                            outcome = CountProgram.GaveUp;
                         }
                         bool none = outcome == CountProgram.NoSolution && program.Infeasible();
                         if (outcome != CountProgram.Solved && !none)
@@ -3821,6 +3927,13 @@ namespace Yggdrasil.Main
                     PlanTree? plan = layout.Bits <= packedBits
                         ? SearchLabels<Bits128>(layout, costToBeat, labelsPerNode, maxWork - Work, goodEnough, used, out bool incomplete, out bool pruned)
                         : SearchLabels<BitsWide>(layout, costToBeat, labelsPerNode, maxWork - Work, goodEnough, used, out incomplete, out pruned);
+                    if (plan == null && pricesTooHigh)
+                    {
+                        // The prices are too high for a label search (LabelSearch.PricesTooHigh). They only make a search faster, so the search is done without them,
+                        // where no cost is more than it can hold unless a plan with it would be longer than a plan can be. The Monsters that are tracked stay tracked.
+                        Array.Clear(prices);
+                        continue;
+                    }
                     if (plan == null)
                     {
                         Complete = !incomplete;
@@ -3858,10 +3971,12 @@ namespace Yggdrasil.Main
                 where TBits : struct, IBits<TBits>
             {
                 LabelSearch<TBits> labels = new(this, layout, costToBeat, labelsPerNode, maxWork, goodEnough);
-                int rootLabel = labels.Run();
+                pricesTooHigh = labels.PricesTooHigh;
+                int rootLabel = pricesTooHigh ? -1 : labels.Run();
                 Work += labels.Work;
-                incomplete = labels.Incomplete;
-                pruned = labels.Pruned;
+                incomplete = labels.Incomplete || pricesTooHigh;
+                pruned = labels.Pruned || pricesTooHigh;
+                LabelsCapped |= labels.Capped;
                 if (rootLabel < 0)
                 {
                     return null;
@@ -4421,6 +4536,7 @@ namespace Yggdrasil.Main
                 }
 
                 private const long Unreachable = long.MaxValue;
+                private const int MaxLabelCost = 1 << 28;
                 private const int EnqueueWork = 8;
                 private const int FromLabel = 0;
                 private const int FromInventory = 1;
@@ -4466,6 +4582,9 @@ namespace Yggdrasil.Main
                 private readonly List<(int Node, int Value)> planSlots = [];
                 private bool[] filled = [];
                 private int nextSlot;
+                // What AddToPlan has still to read: labels with the plan node that each one is for, and Monsters that are made without the tracked inventory. Empty between calls.
+                private Stack<(int Label, int PlanNode)>? openLabels;
+                private Stack<(int Node, int PlanNode)>? openReplacements;
                 private readonly int labelsPerNode;
                 private readonly long maxWork;
                 private readonly int goodEnough;
@@ -4480,7 +4599,8 @@ namespace Yggdrasil.Main
                     this.maxWork = maxWork;
                     this.goodEnough = goodEnough;
                     tracked = layout.Tracked;
-                    best = costToBeat;
+                    // Where there is no plan to beat, a plan still has to be short enough to be one (MaxPlanLength).
+                    best = Math.Min(costToBeat, MaxActions);
                     int nodeCount = graph.nodeCount;
                     finalLabels = new List<int>[nodeCount];
                     dominators = new List<int>[nodeCount];
@@ -4548,6 +4668,10 @@ namespace Yggdrasil.Main
                     minCosts = new int[nodeCount];
                     graph.Relax(sources, minCosts, new int[nodeCount]);
                     solvable = minCosts[Root] < Infinite;
+                    // Some recipe costs more at these prices than a cost can hold, so it counts as one that cannot be used, while a plan of that cost could still be one
+                    // that the search is after. A search with these prices would leave such plans out without knowing it. (It takes a search that has no plan to beat yet,
+                    // in a game where costs double from one Monster to the next.)
+                    PricesTooHigh = graph.relaxOverflowed && Threshold >= Infinite;
                     positionMinKeys = new long[positions];
                     for (int position = 0; position < positions; position++)
                     {
@@ -4633,9 +4757,39 @@ namespace Yggdrasil.Main
                 public bool Pruned { get; private set; }
 
                 /// <summary>
+                /// True if the search left out a plan because its cost is more than a label can hold (TooCostly). Such a search is incomplete, and one with more labels per Monster would be too.
+                /// </summary>
+                public bool Capped { get; private set; }
+
+                /// <summary>
+                /// True if the prices of the owned Monsters are too high for this search to be complete: the search is not to be run, and one without prices is (see ReducedSearch.Improve).
+                /// </summary>
+                public bool PricesTooHigh { get; }
+
+                /// <summary>
+                /// True if a cost is more than a label can hold, in which case the search is no longer complete.
+                ///
+                /// The cost of a label is the cost of its plan with all slots empty: with every Monster that the plan takes from the tracked inventory made some other way.
+                /// That has little to do with what the plan costs. A slot can be worth thousands of actions, so a plan of a few hundred actions that takes a hundred Monsters from the inventory
+                /// can have a label that costs more than any plan does. So the limit is not the one on plans (MaxActions), which is what it was once, with the result that the search left out
+                /// such plans without a word and went on to prove a longer one. It is the most for which the sums of four costs are still an int. An inventory that gets there is not a player's:
+                /// a few thousand Monsters, each of them hundreds of thousands of actions to make, and all of them in one plan.
+                /// </summary>
+                private bool TooCostly(int cost)
+                {
+                    if (cost < MaxLabelCost)
+                    {
+                        return false;
+                    }
+                    Capped = true;
+                    Incomplete = true;
+                    return true;
+                }
+
+                /// <summary>
                 /// The highest bound that a label may have, to still be part of a plan that beats the best plan so far.
                 /// </summary>
-                private long Threshold => best == Unobtainable ? long.MaxValue : ((long)(best - 1) * Scale) + layout.Refund;
+                private long Threshold => ((long)(best - 1) * Scale) + layout.Refund;
 
                 private int Field(TBits bits, int field) => (int)TBits.Field(bits, layout.FieldShifts[field], layout.FieldMasks[field]);
 
@@ -4881,7 +5035,7 @@ namespace Yggdrasil.Main
                                 Incomplete = true;
                                 continue;
                             }
-                            long keyLimit = Threshold == long.MaxValue ? long.MaxValue : Threshold - contexts[result];
+                            long keyLimit = Threshold - contexts[result];
                             int start = graph.recipeIngredientStarts[recipe];
                             int end = graph.recipeIngredientStarts[recipe + 1];
                             for (int position = start; position < end; position++)
@@ -4940,7 +5094,7 @@ namespace Yggdrasil.Main
                         count--;
                     }
                     // A label of the result that has every slot there is, makes every label that is not cheaper pointless.
-                    int costLimit = Math.Min(fullCosts[result], MaxActions + 1);
+                    int costLimit = fullCosts[result];
                     for (int i = first; i < count; i++)
                     {
                         Work++;
@@ -4977,7 +5131,7 @@ namespace Yggdrasil.Main
                         }
                         // More slots than the player has Monsters for can never all be filled, so the least valuable ones are forgotten.
                         // The plan cannot exist if it has more slots that cannot be left empty than that.
-                        if (newCost >= costLimit || !TBits.Saturate(ref total, limits, guards, hard, layout.MaxWidth - 1))
+                        if (newCost >= costLimit || TooCostly(newCost) || !TBits.Saturate(ref total, limits, guards, hard, layout.MaxWidth - 1))
                         {
                             continue;
                         }
@@ -5043,7 +5197,8 @@ namespace Yggdrasil.Main
                         return;
                     }
 
-                    int costLimit = Math.Min(fullCosts[graph.recipeResults[recipe]], MaxActions + 1) - (graph.recipeCosts[recipe] / Scale);
+                    int recipeCost = graph.recipeCosts[recipe] / Scale;
+                    int costLimit = fullCosts[graph.recipeResults[recipe]] - recipeCost;
                     List<int> siblingLabels = finalLabels[graph.recipeIngredients[sibling]];
                     int count = siblingLabels.Count;
                     if (sibling > position && graph.recipeIngredients[sibling] == labelNodes[label])
@@ -5068,7 +5223,7 @@ namespace Yggdrasil.Main
                             break;
                         }
                         total = TBits.Add(total, profile);
-                        if (cost + siblingCost >= costLimit || !TBits.Saturate(ref total, limits, guards, hard, layout.MaxWidth - 1))
+                        if (cost + siblingCost >= costLimit || TooCostly(recipeCost + cost + siblingCost) || !TBits.Saturate(ref total, limits, guards, hard, layout.MaxWidth - 1))
                         {
                             continue;
                         }
@@ -5132,7 +5287,7 @@ namespace Yggdrasil.Main
                     int ingredients = graph.recipeIngredientStarts[recipe + 1] - start;
                     int result = graph.recipeResults[recipe];
                     int recipeCost = graph.recipeCosts[recipe] / Scale;
-                    int costLimit = Math.Min(fullCosts[result], MaxActions + 1) - recipeCost - entry.Cost;
+                    int costLimit = fullCosts[result] - recipeCost - entry.Cost;
                     long limit = keyLimit - graph.recipeCosts[recipe] - entry.Key;
                     int own = (MaxIngredients * wide) + (2 * half);
                     int other = (MaxIngredients * wide) + (2 * (1 - half));
@@ -5169,7 +5324,7 @@ namespace Yggdrasil.Main
                                 break;
                             }
                             total = TBits.Add(total, entry.Profile);
-                            if (cost >= costLimit || !TBits.Saturate(ref total, limits, guards, hard, layout.MaxWidth - 1))
+                            if (cost >= costLimit || TooCostly(recipeCost + entry.Cost + cost) || !TBits.Saturate(ref total, limits, guards, hard, layout.MaxWidth - 1))
                             {
                                 continue;
                             }
@@ -5194,7 +5349,7 @@ namespace Yggdrasil.Main
                             continue;
                         }
                         TBits total = TBits.Add(otherEntry.Profile, entry.Profile);
-                        if (otherEntry.Cost >= costLimit || !TBits.Saturate(ref total, limits, guards, hard, layout.MaxWidth - 1))
+                        if (otherEntry.Cost >= costLimit || TooCostly(recipeCost + entry.Cost + otherEntry.Cost) || !TBits.Saturate(ref total, limits, guards, hard, layout.MaxWidth - 1))
                         {
                             continue;
                         }
@@ -5235,161 +5390,115 @@ namespace Yggdrasil.Main
                 /// <summary>
                 /// Lists the slots of a label's plan, in the order in which AddLabelToPlan gets to them.
                 /// </summary>
-                private void CollectSlots(int label)
+                private void CollectSlots(int rootLabel)
                 {
-                    int option = labelOptions[label];
-                    if (option < 0)
+                    Stack<(int Label, int PlanNode)> open = openLabels ??= new();
+                    open.Push((rootLabel, 0));
+                    while (open.Count > 0)
                     {
-                        return;
-                    }
-                    int start = graph.recipeIngredientStarts[option];
-                    int count = graph.recipeIngredientStarts[option + 1] - start;
-                    int childStart = labelChildStarts[label];
-                    for (int i = 0; i < count; i++)
-                    {
-                        if (IsSlot(labelChildren[childStart + i]))
+                        int label = open.Pop().Label;
+                        int option = labelOptions[label];
+                        if (option < 0)
                         {
-                            planSlots.Add((graph.recipeIngredients[start + i], layout.PositionValues[start + i]));
+                            continue;
                         }
-                    }
-                    for (int i = 0; i < count; i++)
-                    {
-                        if (!IsSlot(labelChildren[childStart + i]))
+                        int start = graph.recipeIngredientStarts[option];
+                        int count = graph.recipeIngredientStarts[option + 1] - start;
+                        int childStart = labelChildStarts[label];
+                        for (int i = 0; i < count; i++)
                         {
-                            CollectSlots(labelChildren[childStart + i]);
+                            if (IsSlot(labelChildren[childStart + i]))
+                            {
+                                planSlots.Add((graph.recipeIngredients[start + i], layout.PositionValues[start + i]));
+                            }
+                        }
+                        // Pushed last to first: the label of the first ingredient comes next, with everything below it.
+                        for (int i = count - 1; i >= 0; i--)
+                        {
+                            if (!IsSlot(labelChildren[childStart + i]))
+                            {
+                                open.Push((labelChildren[childStart + i], 0));
+                            }
                         }
                     }
                 }
 
                 private bool IsSlot(int label) => labelOptions[label] == OptionSource && tracked[labelNodes[label]];
 
-                private void AddLabelToPlan(int label, PlanTree plan, int planNode, int[] used)
+                /// <summary>
+                /// Writes a label's plan into the plan tree, from the label down. The labels are read in the order of CollectSlots, which is how the slots are numbered:
+                /// a label's own slots, then the label of its first ingredient with everything below it, then that of the second. (Not by recursion: see PlanTree.ExpandFromScratch.)
+                /// </summary>
+                private void AddLabelToPlan(int rootLabel, PlanTree plan, int rootPlanNode, int[] used)
                 {
-                    int node = labelNodes[label];
-                    int option = labelOptions[label];
-                    if (option == OptionSource)
-                    {
-                        used[node]++;
-                        plan.TakeFromInventory(planNode);
-                        return;
-                    }
-                    if (option == OptionAcquire)
-                    {
-                        plan.Acquire(planNode);
-                        return;
-                    }
-                    if (option == OptionScratch)
-                    {
-                        plan.ExpandFromScratch(planNode);
-                        return;
-                    }
-
-                    // The slots first. An empty slot turns the recipe into the one without that ingredient, or the ingredient is made some other way, whichever is cheaper.
-                    int start = graph.recipeIngredientStarts[option];
-                    int count = graph.recipeIngredientStarts[option + 1] - start;
-                    int childStart = labelChildStarts[label];
+                    Stack<(int Label, int PlanNode)> open = openLabels ??= new();
+                    open.Push((rootLabel, rootPlanNode));
                     Span<int> sources = stackalloc int[MaxIngredients];
-                    sources.Clear();
-                    int recipe = option;
-                    for (int i = 0; i < count; i++)
-                    {
-                        if (!IsSlot(labelChildren[childStart + i]))
-                        {
-                            continue;
-                        }
-                        if (filled[nextSlot++])
-                        {
-                            sources[i] = FromInventory;
-                            continue;
-                        }
-                        int ingredient = graph.recipeIngredients[start + i];
-                        int recipeStart = graph.recipeIngredientStarts[recipe];
-                        int target = graph.DropTarget(recipe, Array.IndexOf(graph.recipeIngredients, ingredient, recipeStart, graph.recipeIngredientStarts[recipe + 1] - recipeStart));
-                        long without = target == DropImpossible ? long.MaxValue : ((target == DropToScratch ? graph.nodeScratch[node] : graph.recipeCosts[target]) - graph.recipeCosts[recipe]) / Scale;
-                        if (without <= (layout.ReplaceCosts[ingredient] < Infinite ? layout.ReplaceCosts[ingredient] / Scale : int.MaxValue))
-                        {
-                            sources[i] = LeftOut;
-                            recipe = target;
-                        }
-                        else
-                        {
-                            sources[i] = Made;
-                        }
-                    }
-                    if (recipe == DropToScratch)
-                    {
-                        plan.ExpandFromScratch(planNode);
-                        return;
-                    }
-
-                    SolverIndex index = graph.index;
-                    int synthId = graph.recipeSynths[recipe];
-                    plan.Synthesize(planNode, synthId);
                     Span<int> planChildren = stackalloc int[MaxIngredients];
-                    int taken = 0;
-                    for (int i = index.SynthIngredientStarts[synthId]; i < index.SynthIngredientStarts[synthId + 1]; i++)
+                    while (open.Count > 0)
                     {
-                        int monster = index.SynthIngredients[i];
-                        int child = plan.Add(monster, planNode);
-                        if (graph.relaxedCosts[monster] >= graph.scratchCosts[monster])
+                        (int label, int planNode) = open.Pop();
+                        int node = labelNodes[label];
+                        int option = labelOptions[label];
+                        if (option == OptionSource)
                         {
-                            plan.ExpandFromScratch(child);
+                            used[node]++;
+                            plan.TakeFromInventory(planNode);
                             continue;
                         }
-                        // The label's children are in the order of the recipe's ingredients, which need not be the order of the Synthesis' ingredients.
-                        for (int j = 0; j < count; j++)
+                        if (option == OptionAcquire)
                         {
-                            if ((taken & (1 << j)) == 0 && sources[j] != LeftOut && graph.nodeMonsters[graph.recipeIngredients[start + j]] == monster)
+                            plan.Acquire(planNode);
+                            continue;
+                        }
+                        if (option == OptionScratch)
+                        {
+                            plan.ExpandFromScratch(planNode);
+                            continue;
+                        }
+
+                        // The slots first. An empty slot turns the recipe into the one without that ingredient, or the ingredient is made some other way, whichever is cheaper.
+                        int start = graph.recipeIngredientStarts[option];
+                        int count = graph.recipeIngredientStarts[option + 1] - start;
+                        int childStart = labelChildStarts[label];
+                        sources.Clear();
+                        planChildren.Clear();
+                        int recipe = option;
+                        for (int i = 0; i < count; i++)
+                        {
+                            if (!IsSlot(labelChildren[childStart + i]))
                             {
-                                taken |= 1 << j;
-                                planChildren[j] = child;
-                                break;
+                                continue;
+                            }
+                            if (filled[nextSlot++])
+                            {
+                                sources[i] = FromInventory;
+                                continue;
+                            }
+                            int ingredient = graph.recipeIngredients[start + i];
+                            int recipeStart = graph.recipeIngredientStarts[recipe];
+                            int target = graph.DropTarget(recipe, Array.IndexOf(graph.recipeIngredients, ingredient, recipeStart, graph.recipeIngredientStarts[recipe + 1] - recipeStart));
+                            long without = target == DropImpossible ? long.MaxValue : ((target == DropToScratch ? graph.nodeScratch[node] : graph.recipeCosts[target]) - graph.recipeCosts[recipe]) / Scale;
+                            if (without <= (layout.ReplaceCosts[ingredient] < Infinite ? layout.ReplaceCosts[ingredient] / Scale : int.MaxValue))
+                            {
+                                sources[i] = LeftOut;
+                                recipe = target;
+                            }
+                            else
+                            {
+                                sources[i] = Made;
                             }
                         }
-                    }
-                    for (int j = 0; j < count; j++)
-                    {
-                        int ingredient = graph.recipeIngredients[start + j];
-                        if (sources[j] == FromInventory)
+                        if (recipe == DropToScratch)
                         {
-                            used[ingredient]++;
-                            plan.TakeFromInventory(planChildren[j]);
+                            plan.ExpandFromScratch(planNode);
+                            continue;
                         }
-                        else if (sources[j] == Made)
-                        {
-                            AddReplacementToPlan(ingredient, plan, planChildren[j], used);
-                        }
-                        else if (sources[j] == FromLabel)
-                        {
-                            AddLabelToPlan(labelChildren[childStart + j], plan, planChildren[j], used);
-                        }
-                    }
-                }
 
-                /// <summary>
-                /// Writes the cheapest way to make a Monster without the tracked inventory into the plan tree.
-                /// </summary>
-                private void AddReplacementToPlan(int node, PlanTree plan, int planNode, int[] used)
-                {
-                    int option = layout.ReplaceOptions[node];
-                    if (option == OptionSource)
-                    {
-                        used[node]++;
-                        plan.TakeFromInventory(planNode);
-                    }
-                    else if (option == OptionAcquire)
-                    {
-                        plan.Acquire(planNode);
-                    }
-                    else if (option == OptionScratch)
-                    {
-                        plan.ExpandFromScratch(planNode);
-                    }
-                    else
-                    {
                         SolverIndex index = graph.index;
-                        int synthId = graph.recipeSynths[option];
+                        int synthId = graph.recipeSynths[recipe];
                         plan.Synthesize(planNode, synthId);
+                        int taken = 0;
                         for (int i = index.SynthIngredientStarts[synthId]; i < index.SynthIngredientStarts[synthId + 1]; i++)
                         {
                             int monster = index.SynthIngredients[i];
@@ -5397,10 +5506,81 @@ namespace Yggdrasil.Main
                             if (graph.relaxedCosts[monster] >= graph.scratchCosts[monster])
                             {
                                 plan.ExpandFromScratch(child);
+                                continue;
                             }
-                            else
+                            // The label's children are in the order of the recipe's ingredients, which need not be the order of the Synthesis' ingredients.
+                            for (int j = 0; j < count; j++)
                             {
-                                AddReplacementToPlan(graph.monsterNodes[monster], plan, child, used);
+                                if ((taken & (1 << j)) == 0 && sources[j] != LeftOut && graph.nodeMonsters[graph.recipeIngredients[start + j]] == monster)
+                                {
+                                    taken |= 1 << j;
+                                    planChildren[j] = child;
+                                    break;
+                                }
+                            }
+                        }
+                        // Pushed last to first: the label of the first ingredient comes next, with everything below it.
+                        for (int j = count - 1; j >= 0; j--)
+                        {
+                            int ingredient = graph.recipeIngredients[start + j];
+                            if (sources[j] == FromInventory)
+                            {
+                                used[ingredient]++;
+                                plan.TakeFromInventory(planChildren[j]);
+                            }
+                            else if (sources[j] == Made)
+                            {
+                                AddReplacementToPlan(ingredient, plan, planChildren[j], used);
+                            }
+                            else if (sources[j] == FromLabel)
+                            {
+                                open.Push((labelChildren[childStart + j], planChildren[j]));
+                            }
+                        }
+                    }
+                }
+
+                /// <summary>
+                /// Writes the cheapest way to make a Monster without the tracked inventory into the plan tree.
+                /// </summary>
+                private void AddReplacementToPlan(int rootNode, PlanTree plan, int rootPlanNode, int[] used)
+                {
+                    Stack<(int Node, int PlanNode)> open = openReplacements ??= new();
+                    open.Push((rootNode, rootPlanNode));
+                    while (open.Count > 0)
+                    {
+                        (int node, int planNode) = open.Pop();
+                        int option = layout.ReplaceOptions[node];
+                        if (option == OptionSource)
+                        {
+                            used[node]++;
+                            plan.TakeFromInventory(planNode);
+                        }
+                        else if (option == OptionAcquire)
+                        {
+                            plan.Acquire(planNode);
+                        }
+                        else if (option == OptionScratch)
+                        {
+                            plan.ExpandFromScratch(planNode);
+                        }
+                        else
+                        {
+                            SolverIndex index = graph.index;
+                            int synthId = graph.recipeSynths[option];
+                            plan.Synthesize(planNode, synthId);
+                            for (int i = index.SynthIngredientStarts[synthId]; i < index.SynthIngredientStarts[synthId + 1]; i++)
+                            {
+                                int monster = index.SynthIngredients[i];
+                                int child = plan.Add(monster, planNode);
+                                if (graph.relaxedCosts[monster] >= graph.scratchCosts[monster])
+                                {
+                                    plan.ExpandFromScratch(child);
+                                }
+                                else
+                                {
+                                    open.Push((graph.monsterNodes[monster], child));
+                                }
                             }
                         }
                     }

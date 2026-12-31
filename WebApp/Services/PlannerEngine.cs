@@ -38,6 +38,8 @@ namespace WebApp.Services
     /// because by then the search has often found a far shorter plan than the first stage did, and that plan should not have to wait for its proof.
     /// The last stage searches without a limit, for as long as the proof takes. The Solver starts over in every stage,
     /// which costs little: a stage is a small part of the work of an input that needs the next one.
+    /// (For an inventory far beyond a player's, the proof can take longer than anyone waits: with five of each of 160 kinds of monster it had not come after two billion search steps.
+    /// The plan of the second stage then stays on screen, marked as not proven, also if the last stage has found a shorter one on its way: a stage only reports when it ends.)
     ///
     /// (Measured on 66000 random requests with inventories of up to 150 kinds of monster: the first stage proves 99.3% of them, and takes at most a quarter of a second natively,
     /// and less than 15 thousandths of a second for 99 in a hundred. The published site, which is compiled ahead of time, takes about 2.7 times as long as that,
