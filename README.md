@@ -1,1 +1,57 @@
 # Yggdrasil
+
+A synthesis planner for **Dragon Quest Monsters: The Dark Prince** (DQM3) and **Dragon Quest Monsters: The Withered World** (DQM4).
+
+Tell it which monsters you have, how far you are in the game and which monster you want. It answers with the shortest list of steps (scout this, hatch that, synthesize these two) that gets you there, and proves that no shorter list exists.
+
+**Use it here: <https://mitch092.github.io/Yggdrasil/>**
+
+## What it does
+
+- **Setup.** Pick your target, the latest location you have unlocked, and the monsters you own. Monsters are picked from a searchable list with their portraits; you can filter by family, search by name or number, and press Enter to take the best match.
+- **Plan.** The steps, in order, with syntheses placed as early as possible. A scouting step lists the places you have unlocked where the monster appears, with the season, weather or time of day it needs. *Done* ticks off the next step and updates your inventory; *Undo* takes it back. The plan follows every change you make on the Setup side.
+- **Recipes.** Look up a monster to see every recipe that names it, the recipes that make it, and where to find it. Recipes are shown the way the game states them: "Phantom Fencer + any Material monster", not a list of every Material monster.
+- A switch at the top changes between the two games. Each keeps its own inventory, target and progress, saved in your browser.
+
+Everything runs in the browser. There is no server, and nothing you enter leaves your device.
+
+## How it works
+
+- `Yggdrasil/` is a class library with the game data (json, embedded) and the solver. `SolverUtils.Solve` is a pure function that returns a shortest plan; see the comments in `Main/SolverUtils.cs` for how, and why the answer is exact.
+- `WebApp/` is a Blazor WebAssembly app. The solver runs in a web worker, so the page never waits for it. Changes go into a channel that holds one job (a newer one replaces a waiting one), and a single loop feeds the solver from it.
+- `Tests/` checks the data against exact counts and the solver against brute-force searches.
+
+`CLAUDE.md` describes the architecture in more detail.
+
+## Development
+
+Requires the .NET 11 SDK.
+
+```bash
+dotnet build                  # build everything (analyzer warnings are errors)
+dotnet test                   # run all tests
+dotnet run --project WebApp   # serve the site at http://localhost:5000
+```
+
+Every push to `main` publishes the site to GitHub Pages (`.github/workflows/gh-pages.yml`).
+
+### Updating the game data
+
+The data and the portraits are copied from [MetalKid's Databases](https://github.com/MetalKid/Databases). To refresh them:
+
+```bash
+git clone --depth 1 https://github.com/MetalKid/Databases ../Databases
+dotnet run tools/UpdateGameData.cs -- ../Databases
+dotnet test
+```
+
+The tests assert exact counts, so they fail when the data has changed. Check that the new numbers make sense, then update them.
+
+Two things are maintained by hand, in `Yggdrasil/Data/*/reference`: the order in which locations unlock, and (for DQM3) where each grade of egg starts to appear. The DQM4 order is partly inferred from the game's map numbering; corrections are welcome.
+
+## Credits
+
+- Game data and monster portraits: [MetalKid's Databases](https://github.com/MetalKid/Databases) (MIT license, © Dan Lorenz), which also power the databases at <https://dev.metalkid.info/>. Its license is in `THIRD-PARTY-NOTICES.md`.
+- UI components: [MudBlazor](https://mudblazor.com/).
+
+This is an unofficial fan project. Dragon Quest, Dragon Quest Monsters and all related names, monsters and artwork are the property of Square Enix and its licensors. This project is not affiliated with or endorsed by them.

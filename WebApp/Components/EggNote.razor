@@ -1,0 +1,26 @@
+@if (Egg == null)
+{
+    <p class="step__note">Hatch it from an egg.</p>
+}
+else
+{
+    string[] grade = Egg.Grade.Split(" - ", 2);
+    <div class="egg @(Compact ? "egg--compact" : null)">
+        <img class="egg__img" src="@($"icons/egg-{grade[0].ToLowerInvariant()}.png")" width="@(Compact ? 22 : 40)" height="@(Compact ? 22 : 40)" alt="" onerror="this.style.display='none'" />
+        <div class="egg__text">
+            <div class="egg__lead">@grade[0] egg@(grade.Length > 1 ? $" ({grade[1].ToLowerInvariant()})" : "")</div>
+            @if (!Compact && Egg.UnlockLocation != null)
+            {
+                <div class="egg__hint">These eggs turn up once you have unlocked @Egg.UnlockLocation.Name.</div>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter]
+    public EggSource? Egg { get; set; }
+
+    [Parameter]
+    public bool Compact { get; set; }
+}

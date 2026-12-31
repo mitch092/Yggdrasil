@@ -1,28 +1,37 @@
 ﻿using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using Yggdrasil.Json;
-using static Yggdrasil.Json.EggGradeUnlockJsonUtils;
-using static Yggdrasil.Json.EggTypeJsonUtils;
+using static Yggdrasil.Json.GameJsonUtils;
+using static Yggdrasil.Json.LocationJsonUtils;
 using static Yggdrasil.Json.LocationProgressionJsonUtils;
 using static Yggdrasil.Json.MonsterJsonUtils;
-using static Yggdrasil.Json.MonsterLocationsJsonUtils;
-using static Yggdrasil.Json.SynthesesJsonUtils;
+using static Yggdrasil.Json.MonsterLocationJsonUtils;
+using static Yggdrasil.Json.MonsterSynthesisJsonUtils;
 
 namespace Yggdrasil.Main
 {
-    public static partial class GameDataUtils
+    public static class GameDataUtils
     {
         /// <summary>
         /// A record that contains all pertinent information for a Monster.
-        /// IDs are 0 indexed, so values are [0 - 525] inclusive for 526 total Monsters in the game.
+        /// IDs are 0 indexed and have no gaps: DQM3 has 526 Monsters with IDs [0 - 525], DQM4 has 580.
         /// </summary>
-        /// <param name="ID"></param>
+        /// <param name="ID">The Monster's number in the game's own list, minus 1.</param>
         /// <param name="Name"></param>
         /// <param name="Family"></param>
         /// <param name="Rank"></param>
-        public sealed record Monster(int ID, string Name, FamilyType Family, RankType Rank);
+        /// <param name="Identifier">Lower case name with dashes. The Monster's sprite is [Identifier]-thumb.png.</param>
+        public sealed record Monster(int ID, string Name, FamilyType Family, RankType Rank, string Identifier)
+        {
+            /// <summary>
+            /// The Monster's number in the game's own list, which starts at 1.
+            /// </summary>
+            public int Number => ID + 1;
+        }
 
         /// <summary>
         /// Ingredients are Monsters that are synthesized (consumed) and turned into a new monster.
@@ -30,7 +39,7 @@ namespace Yggdrasil.Main
         public abstract record Ingredients;
 
         /// <summary>
-        /// This type of synthesis involves only 2 Monsters. 
+        /// This type of synthesis involves only 2 Monsters.
         /// Parent1IsSpecial and Parent2IsSpecial determine if the parents of this Ingredients object
         /// were hardcoded in the recipe (and not from a constraint).
         /// </summary>
@@ -43,6 +52,7 @@ namespace Yggdrasil.Main
 
             /// <summary>
             /// Ingredient Monsters are sorted to create canonicalized records.
+            /// If both parents are the same Monster and only one of them is special, that one comes first.
             /// </summary>
             /// <param name="parent1"></param>
             /// <param name="parent2"></param>
@@ -50,7 +60,9 @@ namespace Yggdrasil.Main
             /// <param name="parent2IsSpecial"></param>
             public Parents(Monster parent1, Monster parent2, bool parent1IsSpecial, bool parent2IsSpecial)
             {
-                if (parent1.ID < parent2.ID)
+                ArgumentNullException.ThrowIfNull(parent1);
+                ArgumentNullException.ThrowIfNull(parent2);
+                if (parent1.ID < parent2.ID || (parent1.ID == parent2.ID && (parent1IsSpecial || !parent2IsSpecial)))
                 {
                     Parent1 = parent1;
                     Parent2 = parent2;
@@ -87,6 +99,10 @@ namespace Yggdrasil.Main
             /// <param name="grandparent4"></param>
             public Grandparents(Monster grandparent1, Monster grandparent2, Monster grandparent3, Monster grandparent4)
             {
+                ArgumentNullException.ThrowIfNull(grandparent1);
+                ArgumentNullException.ThrowIfNull(grandparent2);
+                ArgumentNullException.ThrowIfNull(grandparent3);
+                ArgumentNullException.ThrowIfNull(grandparent4);
                 if (grandparent1.ID > grandparent2.ID)
                 {
                     (grandparent1, grandparent2) = (grandparent2, grandparent1);
@@ -117,8 +133,9 @@ namespace Yggdrasil.Main
 
         /// <summary>
         /// A synthesis combines ingredient Monsters to create a result Monster.
+        /// This is the flattened form that the Solver works with: every ingredient is one particular Monster. See Recipe for the form the game states.
         /// </summary>
-        /// <param name="ID"></param>
+        /// <param name="ID">The position of the Synthesis in GameData.SynthIdToSynth.</param>
         /// <param name="Ingredients"></param>
         /// <param name="Result"></param>
         public sealed record Synthesis(int ID, Ingredients Ingredients, Monster Result)
@@ -127,398 +144,471 @@ namespace Yggdrasil.Main
         }
 
         /// <summary>
-        /// This record contains all of the pre-computed and cached data, meant to be used by the Solver.
-        /// The data is created once and re-used many times.
+        /// One of the ingredients of a Recipe, the way the game states it.
         /// </summary>
-        /// <param name="MonsterIdToMonster"></param>
-        /// <param name="MonsterNameToMonster"></param>
-        /// <param name="SynthIdToSynth"></param>
-        /// <param name="ResultMonsterIdToSynths"></param>
-        /// <param name="IngredientMonsterIdToSynths"></param>
-        /// <param name="ResultMonsterIdToAllIngredients"></param>
-        /// <param name="ResultMonsterIdToAllAncestors"></param>
-        /// <param name="LocationProgressIdtoScoutableMonsters"></param>
-        /// <param name="LocationProgressIdToEggOnlyMonsters"></param>
-        /// <param name="SpeciallyObtainedMonsters"></param>
-        /// <param name="SolverIndex"></param>
-        public sealed record GameData(
-            // Array of size 526.
-            // Given the Monster's ID, find its record.
-            Monster[] MonsterIdToMonster,
-
-            // Dictionary of size 526.
-            // Given the Monster's name, find its record.
-            Dictionary<string, Monster> MonsterNameToMonster,
-
-            // Array of size 166307.
-            // Given the Synthesis's ID, find its record.
-            Synthesis[] SynthIdToSynth,
-
-            // Array of size 526.
-            // Given the Monster's ID, find all syntheses that produce Monster.
-            // i.e. King Slime => ((Behemoth Slime, Behemoth Slime), King Slime)
-            HashSet<Synthesis>[] ResultMonsterIdToSynths,
-
-            // Array of size 526.
-            // Given the Monster's ID, find all syntheses that consume Monster.
-            // i.e. Behemoth Slime => ((Behemoth Slime, Behemoth Slime), King Slime)
-            HashSet<Synthesis>[] IngredientMonsterIdToSynths,
-
-            // Array of size 526.
-            // Given the Monster's ID, find the set of all monsters that result from fusions that use this ingredient.
-            // This is also known as "reverse search". Only considers special ingredients, not constraint based ones.
-            // i.e., Behemoth Slime => [King Slime]
-            HashSet<Monster>[] SpecialIngredientMonsterIdToResultMonsters,
-
-            // Array of size 526
-            // Given the Monster's ID, returns all of its possible parents or grandparents.
-            HashSet<Monster>[] ResultMonsterIdToAllIngredients,
-
-            // Array of size 526.
-            // Given the Monster's ID, returns every Monster that is part of its entire, concrete synthesis graph (aka, all of its possible ancestors).
-            HashSet<Monster>[] ResultMonsterIdToAllAncestors,
-
-            // Array of size 35.
-            // Given the LocationProgress ID, returns all Monsters that can be scouted at that point in the game.
-            HashSet<Monster>[] LocationProgressIdtoScoutableMonsters,
-
-            // Array of size 35.
-            // Given the LocationProgress ID, returns all Monsters that can only be acquired from eggs at that point in the game.
-            HashSet<Monster>[] LocationProgressIdToEggOnlyMonsters,
-
-            // Set of all Monsters that are not obtained through scouting, synthesizing, or eggs.
-            HashSet<Monster> SpeciallyObtainedMonsters,
-
-            // Array based copy of the synthesis graph, plus per progress level acquisition and from-scratch cost tables.
-            // This is what the Solver actually reads.
-            SolverIndex SolverIndex);
+        public abstract record RecipeIngredient;
 
         /// <summary>
-        /// Takes the raw MonsterJson records and turns them into the final Monster records.
+        /// The recipe names this Monster. These are the "special" ingredients.
         /// </summary>
-        /// <param name="monstersJson"></param>
-        /// <returns></returns>
-        public static IEnumerable<Monster> ToMonsters(this IEnumerable<MonsterJson> monstersJson)
+        /// <param name="Monster"></param>
+        public sealed record MonsterIngredient(Monster Monster) : RecipeIngredient;
+
+        /// <summary>
+        /// The recipe takes any Monster of a family. Which ranks are allowed depends on the Rank and on the other ingredient: see SolverIndexUtils.CreateSolverIndex.
+        /// </summary>
+        /// <param name="Family"></param>
+        /// <param name="Rank">A rank, or RankType.Any.</param>
+        public sealed record FamilyIngredient(FamilyType Family, RankType Rank) : RecipeIngredient;
+
+        /// <summary>
+        /// A recipe as the game states it, before it is flattened into Syntheses.
+        /// </summary>
+        /// <param name="ID">The position of the Recipe in GameData.Recipes.</param>
+        /// <param name="Result"></param>
+        /// <param name="Ingredients">Either the two parents, or the four grandparents. Of four, the first two make one parent and the last two the other.</param>
+        /// <param name="MinPlusTotal">The plus values of the two parents have to add up to at least this. 0 for nearly every recipe.</param>
+        public sealed record Recipe(int ID, Monster Result, IReadOnlyList<RecipeIngredient> Ingredients, int MinPlusTotal);
+
+        /// <summary>
+        /// A place in the game. The player unlocks them one after the other.
+        /// </summary>
+        /// <param name="ProgressLevel">The position of the location in the unlock order, starting at 0. This is the progress level that the Solver takes.</param>
+        /// <param name="Name"></param>
+        /// <param name="Region">The part of the world that the location belongs to, if the data says.</param>
+        public sealed record Location(int ProgressLevel, string Name, string? Region);
+
+        /// <summary>
+        /// Something that decides whether a Monster shows up at a location, e.g. the season.
+        /// </summary>
+        /// <param name="Name"></param>
+        /// <param name="Values">The values it can take, e.g. the four seasons. Bit i of a ScoutSpot's mask stands for Values[i].</param>
+        /// <param name="Unremarkable">A value that is the ordinary case and not worth telling the player about, if there is one.</param>
+        public sealed record ConditionAxis(string Name, IReadOnlyList<string> Values, string? Unremarkable)
         {
-            foreach (var monsterJson in monstersJson)
+            /// <summary>
+            /// The mask of a ScoutSpot that this axis does not restrict.
+            /// </summary>
+            public int FullMask => Values.Count >= 31 ? int.MaxValue : (1 << Values.Count) - 1;
+        }
+
+        /// <summary>
+        /// A Monster can be scouted at this location.
+        /// </summary>
+        /// <param name="Location"></param>
+        /// <param name="IsMiniBoss">True if the Monster appears here as a mini boss.</param>
+        /// <param name="Chance">How likely the Monster is to appear, in percent, if the data says.</param>
+        /// <param name="ConditionMasks">One mask per GameData.ConditionAxes: the values under which the Monster appears.</param>
+        public sealed record ScoutSpot(Location Location, bool IsMiniBoss, double? Chance, IReadOnlyList<int> ConditionMasks);
+
+        /// <summary>
+        /// A Monster can hatch from eggs of this grade.
+        /// </summary>
+        /// <param name="Grade">E.g. Gold.</param>
+        /// <param name="UnlockLocation">Eggs of this grade can be found once this location is unlocked. Null if that is not known.</param>
+        public sealed record EggSource(string Grade, Location? UnlockLocation);
+
+        /// <summary>
+        /// All of the pre-computed and cached data of one game. It is created once and re-used many times.
+        /// Everything but the SolverIndex is cheap to make. The SolverIndex is made the first time that it is asked for,
+        /// so that code that only shows the game's data (the web app's pages) never pays for it.
+        /// </summary>
+        public sealed class GameData
+        {
+            private readonly Lazy<SolverIndex> solverIndex;
+
+            internal GameData(Game game, Monster[] monsterIdToMonster, Location[] locations, ConditionAxis[] conditionAxes, ScoutSpot[][] monsterIdToScoutSpots, EggSource?[] monsterIdToEggSource, Recipe[] recipes)
             {
-                if (monsterJson.Number is int monsterId)
+                Game = game;
+                MonsterIdToMonster = monsterIdToMonster;
+                MonsterNameToMonster = monsterIdToMonster.ToDictionary(monster => monster.Name);
+                Locations = locations;
+                ConditionAxes = conditionAxes;
+                MonsterIdToScoutSpots = monsterIdToScoutSpots;
+                MonsterIdToEggSource = monsterIdToEggSource;
+                Recipes = recipes;
+
+                List<Recipe>[] byResult = CreateEmptyLists<Recipe>(monsterIdToMonster.Length);
+                List<Recipe>[] bySpecialIngredient = CreateEmptyLists<Recipe>(monsterIdToMonster.Length);
+                foreach (Recipe recipe in recipes)
                 {
-                    FamilyType family = (FamilyType)monsterJson.FamilyId;
-                    if (Enum.IsDefined(family))
+                    byResult[recipe.Result.ID].Add(recipe);
+                    foreach (RecipeIngredient ingredient in recipe.Ingredients)
                     {
-                        RankType rank = (RankType)monsterJson.RankId;
-                        if (Enum.IsDefined(rank))
+                        // A Monster that a recipe names twice is still only listed once.
+                        if (ingredient is MonsterIngredient named && bySpecialIngredient[named.Monster.ID].LastOrDefault() != recipe)
                         {
-                            yield return new(monsterId - 1, monsterJson.Name, family, rank);
+                            bySpecialIngredient[named.Monster.ID].Add(recipe);
                         }
                     }
                 }
+                ResultMonsterIdToRecipes = byResult.Select(list => list.ToArray()).ToArray();
+                SpecialIngredientMonsterIdToRecipes = bySpecialIngredient.Select(list => list.ToArray()).ToArray();
+
+                solverIndex = new Lazy<SolverIndex>(() => SolverIndexUtils.CreateSolverIndex(this));
+                SynthIdToSynth = new SynthesisList(this);
             }
+
+            public Game Game { get; }
+
+            /// <summary>
+            /// Given the Monster's ID, find its record.
+            /// </summary>
+            public Monster[] MonsterIdToMonster { get; }
+
+            /// <summary>
+            /// Given the Monster's name, find its record.
+            /// </summary>
+            public Dictionary<string, Monster> MonsterNameToMonster { get; }
+
+            /// <summary>
+            /// The locations that the story unlocks, in that order. Given a progress level, find the location that it stands for.
+            /// DQM3 has 35 and DQM4 has 38.
+            /// </summary>
+            public Location[] Locations { get; }
+
+            /// <summary>
+            /// What decides whether a Monster shows up at a location: season and weather in DQM3, time of day and environment in DQM4.
+            /// </summary>
+            public ConditionAxis[] ConditionAxes { get; }
+
+            /// <summary>
+            /// Given the Monster's ID, find where it can be scouted, earliest location first. Empty for a Monster that cannot be scouted.
+            /// </summary>
+            public ScoutSpot[][] MonsterIdToScoutSpots { get; }
+
+            /// <summary>
+            /// Given the Monster's ID, find the eggs that it can hatch from, or null.
+            /// This says so for every Monster that hatches from eggs, not just for the ones that can only be had that way.
+            /// </summary>
+            public EggSource?[] MonsterIdToEggSource { get; }
+
+            /// <summary>
+            /// Every recipe of the game, the way the game states it.
+            /// </summary>
+            public Recipe[] Recipes { get; }
+
+            /// <summary>
+            /// Given the Monster's ID, find the recipes that make it.
+            /// </summary>
+            public Recipe[][] ResultMonsterIdToRecipes { get; }
+
+            /// <summary>
+            /// Given the Monster's ID, find the recipes that name it as an ingredient.
+            /// This is also known as "reverse search". Only considers special ingredients, not constraint based ones.
+            /// i.e., Behemoth Slime => [(Behemoth Slime, Behemoth Slime) => King Slime, ...]
+            /// </summary>
+            public Recipe[][] SpecialIngredientMonsterIdToRecipes { get; }
+
+            /// <summary>
+            /// Given the Synthesis's ID, find its record. DQM3 has 144821 of them, so the records are only made when they are asked for.
+            /// </summary>
+            public IReadOnlyList<Synthesis> SynthIdToSynth { get; }
+
+            /// <summary>
+            /// Array based copy of the synthesis graph, plus per progress level acquisition and from-scratch cost tables.
+            /// This is what the Solver actually reads.
+            /// </summary>
+            public SolverIndex SolverIndex => solverIndex.Value;
         }
 
         /// <summary>
-        /// Creates a fixed size array that contains all 526 Monsters in the game, indexed by their ID (which starts at 0).
+        /// Makes the Synthesis records out of the SolverIndex when they are asked for.
         /// </summary>
-        /// <param name="monstersJson"></param>
-        /// <returns></returns>
-        public static Monster[] CreateMonsters(this IEnumerable<MonsterJson> monstersJson) =>
-            monstersJson
-            .ToMonsters()
-            .OrderBy(monster => monster.ID)
-            .DistinctBy(monster => monster.ID)
-            .ToArray();
-
-        /// <summary>
-        /// Reads the grandparent syntheses out of the json data.
-        /// </summary>
-        /// <param name="quadSynth"></param>
-        /// <param name="monstersByName"></param>
-        /// <returns></returns>
-        public static Synthesis? GetGrandparentSynthesis(this GrandparentSynthesisJson quadSynth, IReadOnlyDictionary<string, Monster> monstersByName)
+        private sealed class SynthesisList(GameData gameData) : IReadOnlyList<Synthesis>
         {
-            if (monstersByName.GetValueOrDefault(quadSynth.Parent1) is Monster parent1 &&
-                monstersByName.GetValueOrDefault(quadSynth.Parent2) is Monster parent2 &&
-                monstersByName.GetValueOrDefault(quadSynth.Parent3) is Monster parent3 &&
-                monstersByName.GetValueOrDefault(quadSynth.Parent4) is Monster parent4 &&
-                monstersByName.GetValueOrDefault(quadSynth.Result) is Monster result)
+            public int Count => gameData.SolverIndex.SynthResults.Length;
+
+            public Synthesis this[int index]
             {
-                Grandparents grandparents = new(parent1, parent2, parent3, parent4);
-                return new(grandparents, result);
-            }
-            return default;
-        }
-
-        /// <summary>
-        /// Some recipes in the json records are groups of monsters (family and rank, instead of a particular monster).
-        /// </summary>
-        /// <returns></returns>
-
-        [GeneratedRegex(@"\A\s*(\S+)\s+Family\s*\((\S+)\)\s*\z")]
-        public static partial Regex FamilyRankRegex();
-
-        public static (FamilyType Family, RankType Rank)? GetFamilyRank(string synthesis)
-        {
-            Match match = FamilyRankRegex().Match(synthesis);
-            if (match.Success &&
-                match.Groups.Count == 3 &&
-                Enum.TryParse(match.Groups[1].Value, out FamilyType family) &&
-                Enum.TryParse(match.Groups[2].Value, out RankType rank))
-            {
-                return (family, rank);
-            }
-            return default;
-        }
-
-        /// <summary>
-        /// Returns all monsters that match a family, and are of a certain rank or below.
-        /// </summary>
-        /// <param name="allMonsters"></param>
-        /// <param name="family"></param>
-        /// <param name="rank"></param>
-        /// <returns></returns>
-        public static IEnumerable<Monster> GetMatches(this IEnumerable<Monster> allMonsters, FamilyType family, RankType rank) =>
-            allMonsters.Where(monster => family == monster.Family && monster.Rank <= rank);
-
-        /// <summary>
-        /// Returns all combinations of monsters from 2 families, where either monster is of a certain rank, and the other is that rank or lower.
-        /// </summary>
-        /// <param name="allMonsters"></param>
-        /// <param name="family1"></param>
-        /// <param name="family2"></param>
-        /// <param name="rank"></param>
-        /// <returns></returns>
-        public static IEnumerable<Parents> GetMatches(this IEnumerable<Monster> allMonsters, FamilyType family1, FamilyType family2, RankType rank)
-        {
-            foreach (Monster monster1 in allMonsters)
-            {
-                if (monster1.Family == family1)
+                get
                 {
-                    foreach (Monster monster2 in allMonsters)
-                    {
-                        if (monster2.Family == family2)
-                        {
-                            if ((monster1.Rank == rank && monster2.Rank <= rank) || (monster1.Rank <= rank && monster2.Rank == rank))
-                            {
-                                // Both parents are not special, as they are generated from a constraint involving family and rank.
-                                yield return new Parents(monster1, monster2, false, false);
-                            }
-                        }
-                    }
+                    SolverIndex solverIndex = gameData.SolverIndex;
+                    Monster[] monsters = gameData.MonsterIdToMonster;
+                    ReadOnlySpan<ushort> ingredients = solverIndex.SynthIngredients.AsSpan(solverIndex.SynthIngredientStarts[index]..solverIndex.SynthIngredientStarts[index + 1]);
+                    Ingredients record = ingredients.Length == 2
+                        ? new Parents(monsters[ingredients[0]], monsters[ingredients[1]], (solverIndex.SynthSpecialFlags[index] & 1) != 0, (solverIndex.SynthSpecialFlags[index] & 2) != 0)
+                        : new Grandparents(monsters[ingredients[0]], monsters[ingredients[1]], monsters[ingredients[2]], monsters[ingredients[3]]);
+                    return new Synthesis(index, record, monsters[solverIndex.SynthResults[index]]);
                 }
             }
+
+            public IEnumerator<Synthesis> GetEnumerator()
+            {
+                for (int synthId = 0; synthId < Count; synthId++)
+                {
+                    yield return this[synthId];
+                }
+            }
+
+            IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+        }
+
+        private static List<T>[] CreateEmptyLists<T>(int count)
+        {
+            List<T>[] lists = new List<T>[count];
+            for (int i = 0; i < count; i++)
+            {
+                lists[i] = [];
+            }
+            return lists;
         }
 
         public static RankType MinRank(RankType rank1, RankType rank2) => rank1 < rank2 ? rank1 : rank2;
 
-        public abstract record ParentIngredientType;
-        public sealed record FamilyRankConstraint(FamilyType Family, RankType Rank) : ParentIngredientType;
-        public sealed record BreedConstraint(Monster Monster) : ParentIngredientType;
-
-        public static ParentIngredientType? GetParentConstraintType(string parentName, IReadOnlyDictionary<string, Monster> monstersByName)
-        {
-            if (monstersByName.GetValueOrDefault(parentName) is Monster monster)
-            {
-                return new BreedConstraint(monster);
-            }
-            else if (GetFamilyRank(parentName) is (FamilyType family, RankType rank))
-            {
-                return new FamilyRankConstraint(family, rank);
-            }
-            else
-            {
-                return default;
-            }
-        }
-
-        public abstract record ParentRecipeType;
-        public sealed record BreedConstrained(Monster Monster1, Monster Monster2) : ParentRecipeType;
-        public sealed record BreedAndFamilyConstrained(Monster Monster, FamilyType Family, RankType Rank) : ParentRecipeType;
-        public sealed record FamilyConstrained(FamilyType Family1, FamilyType Family2, RankType Rank) : ParentRecipeType;
-
-        public static ParentRecipeType? GetParentRecipeType(ParentIngredientType? ingredient1, ParentIngredientType? ingredient2) => (ingredient1, ingredient2) switch
-        {
-            (BreedConstraint(Monster Monster1), BreedConstraint(Monster Monster2)) => new BreedConstrained(Monster1, Monster2),
-            (FamilyRankConstraint(FamilyType Family1, RankType Rank1), FamilyRankConstraint(FamilyType Family2, RankType Rank2)) => new FamilyConstrained(Family1, Family2, MinRank(Rank1, Rank2)),
-            (BreedConstraint(Monster Monster), FamilyRankConstraint(FamilyType Family, RankType Rank)) => new BreedAndFamilyConstrained(Monster, Family, MinRank(Monster.Rank, Rank)),
-            (FamilyRankConstraint FamilyConstraint, BreedConstraint BreedConstraint) => GetParentRecipeType(BreedConstraint, FamilyConstraint),
-            _ => null
-        };
-
-
         /// <summary>
-        /// Given the recipes from the json, canonicalizes them to pairs of concrete monsters.
-        /// Recipes in the json have this form:
-        /// Some monster * some monster
-        /// Some monster * any monster from some Family
-        /// Any monster from some family * any monster from some other family, where either one has a certain rank
-        /// All of these are flattened to: some monster * some monster.
+        /// Reads the family and rank of a row of Monster.json. False if either is not one that this code knows.
         /// </summary>
-        /// <param name="parentFusionJson"></param>
-        /// <param name="monstersByName"></param>
-        /// <returns></returns>
-        public static IEnumerable<Synthesis> GetAllParentSyntheses(this ParentSynthesisJson parentFusionJson, IReadOnlyDictionary<string, Monster> monstersByName)
+        private static bool TryGetFamilyAndRank(MonsterJson monsterJson, out FamilyType family, out RankType rank)
         {
-            if (monstersByName.GetValueOrDefault(parentFusionJson.Result) is Monster result)
+            family = default;
+            rank = default;
+            if (monsterJson.FamilyId is < byte.MinValue or > byte.MaxValue || monsterJson.RankId is < byte.MinValue or > byte.MaxValue)
             {
-                ParentIngredientType? parentIngredientType1 = GetParentConstraintType(parentFusionJson.Parent1, monstersByName);
-                ParentIngredientType? parentIngredientType2 = GetParentConstraintType(parentFusionJson.Parent2, monstersByName);
-                ParentRecipeType? parentRecipeType = GetParentRecipeType(parentIngredientType1, parentIngredientType2);
-
-                if (parentRecipeType is BreedConstrained(Monster Monster1, Monster Monster2))
-                {
-                    yield return new Synthesis(new Parents(Monster1, Monster2, true, true), result);
-                }
-                else if (parentRecipeType is BreedAndFamilyConstrained(Monster Monster, FamilyType Family, RankType Rank1))
-                {
-                    foreach (Monster familyRankMatch in monstersByName.Values.GetMatches(Family, Rank1))
-                    {
-                        yield return new Synthesis(new Parents(Monster, familyRankMatch, true, false), result);
-                    }
-                }
-                else if (parentRecipeType is FamilyConstrained(FamilyType Family1, FamilyType Family2, RankType Rank2))
-                {
-                    foreach (Parents parents in monstersByName.Values.GetMatches(Family1, Family2, Rank2))
-                    {
-                        yield return new Synthesis(parents, result);
-                    }
-                }
+                return false;
             }
+            family = (FamilyType)monsterJson.FamilyId;
+            rank = (RankType)monsterJson.RankId;
+            return Enum.IsDefined(family) && Enum.IsDefined(rank);
         }
 
         /// <summary>
-        /// Gets all Syntheses (Parent and Grandparent) from the json data.
+        /// The conditions of one game, and for each of them how to read it off a row of MonsterLocation.json.
         /// </summary>
-        /// <param name="syntheses"></param>
-        /// <param name="monstersByName"></param>
-        /// <returns></returns>
-        public static IEnumerable<Synthesis> CreateAllSyntheses(this IEnumerable<SynthesisJson> syntheses, IReadOnlyDictionary<string, Monster> monstersByName)
+        private sealed class AxisReader(ConditionAxis axis, Dictionary<int, int> idToBit, Func<MonsterLocationJson, int?> getId)
         {
-            foreach (SynthesisJson synth in syntheses)
+            public ConditionAxis Axis => axis;
+
+            /// <summary>
+            /// The mask for one row. A row that does not say counts as every value.
+            /// </summary>
+            public int GetMask(MonsterLocationJson row) => getId(row) is int id && idToBit.TryGetValue(id, out int bit) ? 1 << bit : axis.FullMask;
+        }
+
+        private static void AddAxis(List<AxisReader> readers, string name, IEnumerable<(int Id, string Name)> values, Func<MonsterLocationJson, int?> getId, string? unremarkable)
+        {
+            (int Id, string Name)[] ordered = values.OrderBy(value => value.Id).ToArray();
+            if (ordered.Length == 0)
             {
-                if (synth is ParentSynthesisJson parentSynth)
-                {
-                    foreach (Synthesis parentFusion in parentSynth.GetAllParentSyntheses(monstersByName))
-                    {
-                        yield return parentFusion;
-                    }
-                }
-                else if (synth is GrandparentSynthesisJson quadSynth &&
-                    quadSynth.GetGrandparentSynthesis(monstersByName) is Synthesis grandparentSynthesis)
-                {
-                    yield return grandparentSynthesis;
-                }
+                // The game does not have this condition.
+                return;
             }
+            if (ordered.Length > 30)
+            {
+                throw new InvalidDataException($"{name} has {ordered.Length} values, and at most 30 fit.");
+            }
+            Dictionary<int, int> idToBit = [];
+            for (int bit = 0; bit < ordered.Length; bit++)
+            {
+                idToBit[ordered[bit].Id] = bit;
+            }
+            readers.Add(new AxisReader(new ConditionAxis(name, ordered.Select(value => value.Name).ToArray(), unremarkable), idToBit, getId));
         }
 
         /// <summary>
-        /// Remove any syntheses where the result is also in the ingredients.
+        /// Creates a pre-computed cache of data meant to be created once and used by the Solver and by the web app.
+        ///
+        /// The json tables refer to each other by ID. This resolves all of that:
+        /// - Monster IDs are Monster.json's Number minus 1. A row without a Number is a placeholder for a family and rank that recipes use, not a Monster.
+        /// - Progress levels are the rows of LocationProgression.json ordered by unlock_order. A location that is not listed there does not count.
+        /// - A Monster can be scouted wherever MonsterLocation.json says it appears, as a mini boss or not.
+        /// - A recipe is kept if its result and all of its ingredients are known. A grandparent recipe has to name four Monsters.
+        ///
+        /// The recipes are only flattened into Syntheses when the SolverIndex is first asked for: see SolverIndexUtils.CreateSolverIndex.
         /// </summary>
-        /// <param name="synth"></param>
+        /// <param name="game">The game that the data is of.</param>
+        /// <param name="json">The game's tables.</param>
         /// <returns></returns>
-        public static bool PruneRedundant(Synthesis synth) => synth.GetIngredients().All(monster => monster != synth.Result);
-
-        /// <summary>
-        /// Some Syntheses are duplicated, with the duplicates differing only in their special ingredient flags.
-        /// This method removes duplicate syntheses, by keeping special syntheses if they duplicate non-special ones.
-        /// </summary>
-        /// <param name="synths"></param>
-        /// <returns></returns>
-        public static HashSet<Synthesis> PruneDuplicateSpecialSyntheses(this IEnumerable<Synthesis> synths)
+        public static GameData GetGameData(Game game, GameJson json)
         {
-            HashSet<Synthesis> synthSets = synths.ToHashSet();
-            foreach (Synthesis synth in synths)
+            ArgumentNullException.ThrowIfNull(json);
+
+            // Monsters, and the placeholders for a family and rank.
+            Dictionary<int, Monster> jsonIdToMonster = [];
+            Dictionary<int, FamilyIngredient> jsonIdToFamily = [];
+            foreach (MonsterJson monsterJson in json.Monsters)
             {
-                if (synth.Ingredients is Parents parents)
+                if (!TryGetFamilyAndRank(monsterJson, out FamilyType family, out RankType rank))
                 {
-                    if (parents.Parent1IsSpecial && parents.Parent2IsSpecial)
-                    {
-                        synthSets.Remove(synth with { Ingredients = new Parents(parents.Parent1, parents.Parent2, true, false) });
-                        synthSets.Remove(synth with { Ingredients = new Parents(parents.Parent1, parents.Parent2, false, true) });
-                    }
-                    if (parents.Parent1IsSpecial || parents.Parent2IsSpecial)
-                    {
-                        synthSets.Remove(synth with { Ingredients = new Parents(parents.Parent1, parents.Parent2, false, false) });
-                    }
+                    continue;
+                }
+                if (monsterJson.Number is int number)
+                {
+                    jsonIdToMonster[monsterJson.MonsterId] = new Monster(number - 1, monsterJson.Name, family, rank, monsterJson.Identifier);
+                }
+                else
+                {
+                    jsonIdToFamily[monsterJson.MonsterId] = new FamilyIngredient(family, rank);
                 }
             }
-            return synthSets;
+            Monster[] monsters = jsonIdToMonster.Values.OrderBy(monster => monster.ID).ToArray();
+            for (int monsterId = 0; monsterId < monsters.Length; monsterId++)
+            {
+                if (monsters[monsterId].ID != monsterId)
+                {
+                    throw new InvalidDataException($"The Monsters have to be numbered from 1 to {monsters.Length}, without gaps or repeats. There is a problem at {monsters[monsterId].Name}.");
+                }
+            }
+
+            // Locations, in the order in which they are unlocked.
+            LocationProgression[] progressions = json.LocationProgressions.OrderBy(progression => progression.UnlockOrder).ToArray();
+            Location[] locations = new Location[progressions.Length];
+            Dictionary<string, Location> nameToLocation = [];
+            for (int level = 0; level < progressions.Length; level++)
+            {
+                locations[level] = new Location(level, progressions[level].Location, progressions[level].Region ?? progressions[level].Circle);
+                nameToLocation.Add(locations[level].Name, locations[level]);
+            }
+            Dictionary<int, Location> jsonIdToLocation = [];
+            foreach (LocationJson locationJson in json.Locations)
+            {
+                if (nameToLocation.TryGetValue(locationJson.Name, out Location? location))
+                {
+                    jsonIdToLocation[locationJson.LocationId] = location;
+                }
+            }
+
+            // Where each Monster can be scouted. The rows of one Monster at one location are merged.
+            List<AxisReader> axisReaders = [];
+            AddAxis(axisReaders, "Season", json.Seasons.Select(season => (season.SeasonId, season.Name)), row => row.SeasonId, null);
+            AddAxis(axisReaders, "Weather", json.Weathers.Select(weather => (weather.WeatherId, weather.Name)), row => row.WeatherId, null);
+            AddAxis(axisReaders, "Time of day", json.TimesOfDay.Select(time => (time.TimeOfDayId, time.Name)), row => row.TimeOfDayId, null);
+            AddAxis(axisReaders, "Environment", json.Environments.Select(environment => (environment.EnvironmentId, environment.Name)), row => row.EnvironmentId, "Normal");
+
+            Dictionary<(int MonsterId, int Level, bool IsMiniBoss), (int[] Masks, double? Chance)> spots = [];
+            foreach (MonsterLocationJson row in json.MonsterLocations)
+            {
+                if (!jsonIdToMonster.TryGetValue(row.MonsterId, out Monster? monster) || !jsonIdToLocation.TryGetValue(row.LocationId, out Location? location))
+                {
+                    continue;
+                }
+                (int, int, bool) key = (monster.ID, location.ProgressLevel, row.IsMiniBoss);
+                (int[] Masks, double? Chance) spot = spots.TryGetValue(key, out (int[] Masks, double? Chance) found) ? found : (new int[axisReaders.Count], null);
+                for (int axis = 0; axis < axisReaders.Count; axis++)
+                {
+                    spot.Masks[axis] |= axisReaders[axis].GetMask(row);
+                }
+                if (row.Chance is double chance && !(spot.Chance >= chance))
+                {
+                    spot.Chance = chance;
+                }
+                spots[key] = spot;
+            }
+            List<ScoutSpot>[] scoutSpots = CreateEmptyLists<ScoutSpot>(monsters.Length);
+            foreach (((int monsterId, int level, bool isMiniBoss), (int[] masks, double? spotChance)) in spots.OrderBy(spot => spot.Key.Level).ThenBy(spot => spot.Key.IsMiniBoss))
+            {
+                scoutSpots[monsterId].Add(new ScoutSpot(locations[level], isMiniBoss, spotChance, masks));
+            }
+
+            // The eggs that Monsters hatch from.
+            Dictionary<int, string> eggTypeIdToGrade = json.EggTypes.ToDictionary(eggType => eggType.EggTypeId, eggType => eggType.Name);
+            Dictionary<string, string> gradeToLocationName = json.EggGradeUnlocks.ToDictionary(unlock => unlock.Grade, unlock => unlock.UnlockLocation);
+            EggSource?[] eggSources = new EggSource?[monsters.Length];
+            foreach (MonsterJson monsterJson in json.Monsters)
+            {
+                if (monsterJson.EggTypeId is int eggTypeId &&
+                    jsonIdToMonster.TryGetValue(monsterJson.MonsterId, out Monster? monster) &&
+                    eggTypeIdToGrade.TryGetValue(eggTypeId, out string? grade))
+                {
+                    Location? unlockLocation = gradeToLocationName.TryGetValue(grade, out string? locationName) ? nameToLocation.GetValueOrDefault(locationName) : null;
+                    eggSources[monster.ID] = new EggSource(grade, unlockLocation);
+                }
+            }
+
+            // The recipes, the way the game states them.
+            RecipeIngredient? GetIngredient(int jsonId) =>
+                jsonIdToMonster.TryGetValue(jsonId, out Monster? monster) ? new MonsterIngredient(monster) : jsonIdToFamily.GetValueOrDefault(jsonId);
+
+            List<Recipe> recipes = [];
+            foreach (MonsterSynthesisJson row in json.MonsterSyntheses)
+            {
+                if (!jsonIdToMonster.TryGetValue(row.MonsterResultId, out Monster? result))
+                {
+                    continue;
+                }
+                RecipeIngredient?[] ingredients;
+                if (row.MonsterParent1Id is int parent1 && row.MonsterParent2Id is int parent2)
+                {
+                    ingredients = [GetIngredient(parent1), GetIngredient(parent2)];
+                }
+                else if (row.MonsterGrandParent1AId is int grandparent1A && row.MonsterGrandParent1BId is int grandparent1B &&
+                    row.MonsterGrandParent2AId is int grandparent2A && row.MonsterGrandParent2BId is int grandparent2B)
+                {
+                    ingredients = [GetIngredient(grandparent1A), GetIngredient(grandparent1B), GetIngredient(grandparent2A), GetIngredient(grandparent2B)];
+                    if (ingredients.Any(ingredient => ingredient is not MonsterIngredient))
+                    {
+                        continue;
+                    }
+                }
+                else
+                {
+                    continue;
+                }
+                if (ingredients.All(ingredient => ingredient != null))
+                {
+                    recipes.Add(new Recipe(recipes.Count, result, ingredients.Select(ingredient => ingredient!).ToArray(), Math.Max(0, row.MinPlusTotal)));
+                }
+            }
+
+            return new GameData(game, monsters, locations, axisReaders.Select(reader => reader.Axis).ToArray(), scoutSpots.Select(list => list.ToArray()).ToArray(), eggSources, recipes.ToArray());
         }
 
         /// <summary>
-        /// Creates a fixed size array of empty sets.
+        /// Helper method that creates the GameData of a game from its json sources.
         /// </summary>
-        /// <typeparam name="T"></typeparam>
-        /// <param name="count"></param>
         /// <returns></returns>
-        public static HashSet<T>[] CreateEmptySets<T>(int count) => Enumerable.Repeat(() => new HashSet<T>(), count).Select(factory => factory()).ToArray();
+        public static GameData GetGameData(Game game) => GetGameData(game, GetGameJson(game));
 
         /// <summary>
-        /// Creates an array that, when indexed by a Monster's ID, returns the set of all syntheses in which the monster is a result.
+        /// The places where a Monster can be scouted by a player who has unlocked the locations up to a progress level, earliest location first.
         /// </summary>
-        /// <param name="allSynths"></param>
-        /// <param name="monsterCount"></param>
-        /// <returns></returns>
-        public static HashSet<Synthesis>[] GetSynthsByResult(this IEnumerable<Synthesis> allSynths, int monsterCount)
+        public static IEnumerable<ScoutSpot> GetScoutSpots(this GameData gameData, Monster monster, int progressLevel)
         {
-            HashSet<Synthesis>[] synthSets = CreateEmptySets<Synthesis>(monsterCount);
-            foreach (Synthesis synth in allSynths)
-            {
-                synthSets[synth.Result.ID].Add(synth);
-            }
-            return synthSets;
+            ArgumentNullException.ThrowIfNull(gameData);
+            ArgumentNullException.ThrowIfNull(monster);
+            return gameData.MonsterIdToScoutSpots[monster.ID].Where(spot => spot.Location.ProgressLevel <= progressLevel);
         }
 
         /// <summary>
-        /// Creates an array that, when indexed by a Monster's ID, returns the set of all syntheses in which the monster is an ingredient.
+        /// What a player has to know about a ScoutSpot besides the location, as short pieces of text:
+        /// the conditions under which the Monster appears there ("Spring, Summer"), whether it is a mini boss, and how likely it is to appear.
+        /// A condition that does not restrict anything is left out.
         /// </summary>
-        /// <param name="allSynths"></param>
-        /// <param name="monsterCount"></param>
-        /// <returns></returns>
-        public static HashSet<Synthesis>[] GetSynthsByParent(this IEnumerable<Synthesis> allSynths, int monsterCount)
+        public static List<string> GetScoutNotes(this GameData gameData, ScoutSpot spot)
         {
-            HashSet<Synthesis>[] synthSets = CreateEmptySets<Synthesis>(monsterCount);
-            foreach (Synthesis synth in allSynths)
+            ArgumentNullException.ThrowIfNull(gameData);
+            ArgumentNullException.ThrowIfNull(spot);
+            List<string> notes = [];
+            for (int axisId = 0; axisId < gameData.ConditionAxes.Length; axisId++)
             {
-                foreach (Monster monster in GetIngredients(synth))
+                ConditionAxis axis = gameData.ConditionAxes[axisId];
+                int mask = spot.ConditionMasks[axisId];
+                if (mask == axis.FullMask)
                 {
-                    synthSets[monster.ID].Add(synth);
+                    continue;
                 }
-            }
-            return synthSets;
-        }
-
-        /// <summary>
-        /// Given an ingredient monster's ID, return the set of result monsters from all special fusions that use the ingredient.
-        /// </summary>
-        /// <param name="synths"></param>
-        /// <param name="monsterCount"></param>
-        /// <returns></returns>
-        public static HashSet<Monster>[] GetResultsBySpecialIngredient(this IEnumerable<Synthesis> synths, int monsterCount)
-        {
-            HashSet<Monster>[] monsterSets = CreateEmptySets<Monster>(monsterCount);
-            foreach (Synthesis synth in synths)
-            {
-                if (synth.Ingredients is Grandparents grandparents)
+                List<string> values = [];
+                for (int bit = 0; bit < axis.Values.Count; bit++)
                 {
-                    monsterSets[grandparents.Grandparent1.ID].Add(synth.Result);
-                    monsterSets[grandparents.Grandparent2.ID].Add(synth.Result);
-                    monsterSets[grandparents.Grandparent3.ID].Add(synth.Result);
-                    monsterSets[grandparents.Grandparent4.ID].Add(synth.Result);
-                }
-                else if (synth.Ingredients is Parents parents)
-                {
-                    if (parents.Parent1IsSpecial)
+                    if ((mask & (1 << bit)) != 0 && axis.Values[bit] != axis.Unremarkable)
                     {
-                        monsterSets[parents.Parent1.ID].Add(synth.Result);
-                    }
-                    if (parents.Parent2IsSpecial)
-                    {
-                        monsterSets[parents.Parent2.ID].Add(synth.Result);
+                        values.Add(axis.Values[bit]);
                     }
                 }
+                if (values.Count > 0)
+                {
+                    notes.Add(string.Join(", ", values));
+                }
             }
-            return monsterSets;
+            if (spot.IsMiniBoss)
+            {
+                notes.Add("Mini boss");
+            }
+            if (spot.Chance is double chance && chance < 100)
+            {
+                notes.Add(string.Create(CultureInfo.InvariantCulture, $"{chance:0.#}% chance"));
+            }
+            return notes;
         }
 
         /// <summary>
@@ -528,6 +618,7 @@ namespace Yggdrasil.Main
         /// <returns></returns>
         public static IEnumerable<Monster> GetIngredients(this Synthesis synthesis)
         {
+            ArgumentNullException.ThrowIfNull(synthesis);
             if (synthesis.Ingredients is Parents parents)
             {
                 yield return parents.Parent1;
@@ -543,240 +634,6 @@ namespace Yggdrasil.Main
         }
 
         /// <summary>
-        /// Takes an IEnumerable of Syntheses, and returns a set of all the ingredients from all the Syntheses.
-        /// </summary>
-        /// <param name="syntheses"></param>
-        /// <returns></returns>
-        public static HashSet<Monster> FlattenSyntheses(IEnumerable<Synthesis> syntheses) => syntheses.SelectMany(GetIngredients).ToHashSet();
-
-        /// <summary>
-        /// Creates the set of all monsters that are in a Monster's fusion graph.
-        /// </summary>
-        /// <param name="resultMonsterIdToAllIngredients"></param>
-        /// <param name="monster"></param>
-        /// <returns></returns>
-        public static HashSet<Monster> GetAllAncestorMonsters(IReadOnlyList<HashSet<Monster>> resultMonsterIdToAllIngredients, Monster monster)
-        {
-            HashSet<Monster> ancestorMonsters = [monster];
-            Queue<Monster> queue = [];
-            queue.Enqueue(monster);
-            while (queue.TryDequeue(out Monster? currentMonster))
-            {
-                foreach (Monster ingredient in resultMonsterIdToAllIngredients[currentMonster.ID])
-                {
-                    if (ancestorMonsters.Add(ingredient))
-                    {
-                        queue.Enqueue(ingredient);
-                    }
-                }
-            }
-            return ancestorMonsters;
-        }
-
-        /// <summary>
-        /// Returns all monsters that can be scouted in each area.
-        /// </summary>
-        /// <param name="monstersByName"></param>
-        /// <param name="locationProgressionsJson"></param>
-        /// <param name="monsterLocationsJson"></param>
-        /// <returns></returns>
-        public static HashSet<Monster>[] GetMonstersPerLocation(Dictionary<string, Monster> monstersByName, IEnumerable<LocationProgression> locationProgressionsJson, IEnumerable<MonsterLocationJson> monsterLocationsJson)
-        {
-            Dictionary<string, LocationProgression> locationsByName = locationProgressionsJson.ToDictionary(location => location.Location);
-            Dictionary<LocationProgression, HashSet<Monster>> monstersByLocation = locationProgressionsJson.ToDictionary(key => key, val => new HashSet<Monster>());
-
-            foreach (MonsterLocationJson monsterLocationJson in monsterLocationsJson)
-            {
-                if (monstersByName.TryGetValue(monsterLocationJson.Monster, out Monster? monster))
-                {
-                    foreach (LocationJson locationJson in monsterLocationJson.Locations)
-                    {
-                        if (locationsByName.TryGetValue(locationJson.Location, out LocationProgression? locationProgression))
-                        {
-                            if (monstersByLocation.TryGetValue(locationProgression, out HashSet<Monster>? monsters))
-                            {
-                                monsters.Add(monster);
-                            }
-                        }
-                    }
-                }
-            }
-
-            return monstersByLocation.OrderBy(tuple => tuple.Key.UnlockOrder).Select(tuple => tuple.Value).ToArray();
-        }
-
-        /// <summary>
-        /// Applies each set to the one prior, to mirror how unlocking new areas in the games adds more monsters that can be acquired on top of ones from prior areas.
-        /// </summary>
-        /// <param name="monsterSets"></param>
-        /// <returns></returns>
-        public static HashSet<Monster>[] UnionSets(this IEnumerable<HashSet<Monster>> monsterSets)
-        {
-            List<HashSet<Monster>> unionedSets = [];
-            foreach (HashSet<Monster> monsterSet in monsterSets)
-            {
-                HashSet<Monster> latestSet = new(unionedSets.LastOrDefault([]));
-                latestSet.UnionWith(monsterSet);
-                unionedSets.Add(latestSet);
-            }
-            return unionedSets.ToArray();
-        }
-
-        /// <summary>
-        /// These are Monsters that cannot be scouted or synthesized.
-        /// This means they either come from eggs only or are acquired in a special way.
-        /// </summary>
-        /// <param name="monstersById"></param>
-        /// <param name="scoutableMonsters"></param>
-        /// <param name="synthsByResult"></param>
-        /// <returns></returns>
-        public static HashSet<Monster> GetSpecialMonsters(Monster[] monstersById, HashSet<Monster> scoutableMonsters, HashSet<Monster> synthesizableMonsters) =>
-            monstersById
-            .Where(monster => !scoutableMonsters.Contains(monster))
-            .Where(monster => !synthesizableMonsters.Contains(monster))
-            .ToHashSet();
-
-        /// <summary>
-        /// Gets the egg only monsters that are unlocked in each area in the game.
-        /// </summary>
-        /// <param name="special"></param>
-        /// <param name="locationProgressionsJson"></param>
-        /// <param name="monstersJson"></param>
-        /// <param name="eggTypes"></param>
-        /// <param name="eggGradeUnlocks"></param>
-        /// <returns></returns>
-        public static HashSet<Monster>[] GetEggOnlyPerLocation(
-            HashSet<Monster> special,
-            IEnumerable<LocationProgression> locationProgressionsJson,
-            IEnumerable<MonsterJson> monstersJson,
-            IEnumerable<EggTypeJson> eggTypes,
-            IEnumerable<EggGradeUnlockJson> eggGradeUnlocks)
-        {
-            Dictionary<string, LocationProgression> locationsByName = locationProgressionsJson.ToDictionary(location => location.Location);
-            Dictionary<LocationProgression, HashSet<Monster>> monstersByLocation = locationProgressionsJson.ToDictionary(key => key, val => new HashSet<Monster>());
-
-            Dictionary<string, int> monsterNameToEggTypeId = monstersJson.Where(monster => monster.EggTypeId != null).ToDictionary(key => key.Name, val => val.EggTypeId!.Value);
-            Dictionary<int, string> eggTypeIdToEggGrade = eggTypes.ToDictionary(key => key.EggTypeId, val => val.Name);
-            Dictionary<string, string> eggGradeToLocationName = eggGradeUnlocks.ToDictionary(key => key.Grade, val => val.UnlockLocation);
-
-            foreach (Monster monster in special)
-            {
-                if (monsterNameToEggTypeId.TryGetValue(monster.Name, out int eggTypeId) &&
-                    eggTypeIdToEggGrade.TryGetValue(eggTypeId, out string? eggGrade) &&
-                    eggGradeToLocationName.TryGetValue(eggGrade, out string? locationName) &&
-                    locationsByName.TryGetValue(locationName, out LocationProgression? locationProgression) &&
-                    monstersByLocation.TryGetValue(locationProgression, out HashSet<Monster>? monsterSet))
-                {
-                    monsterSet.Add(monster);
-                }
-            }
-
-            return monstersByLocation.OrderBy(tuple => tuple.Key.UnlockOrder).Select(tuple => tuple.Value).ToArray();
-        }
-
-        /// <summary>
-        /// Gets monsters that cannot be obtained from synthing, scouting or eggs.
-        /// </summary>
-        /// <param name="special"></param>
-        /// <param name="eggOnlyMonsters"></param>
-        /// <returns></returns>
-        public static HashSet<Monster> GetSpeciallyObtainedMonsters(HashSet<Monster> special, HashSet<Monster>[] eggOnlyMonsters)
-        {
-            return special.Except(eggOnlyMonsters.Last()).ToHashSet();
-        }
-
-        /// <summary>
-        /// Filter out Syntheses in which the ingredients belong to some set. Does not filter if the filter removes everything.
-        /// </summary>
-        /// <param name="synths"></param>
-        /// <param name="filters"></param>
-        /// <returns></returns>
-        public static IEnumerable<Synthesis> FilterSynths(this IEnumerable<Synthesis> synths, HashSet<Monster> filters)
-        {
-            IEnumerable<Synthesis> filteredSynths = synths.Where(synth => synth.GetIngredients().All(monster => !filters.Contains(monster)));
-            return filteredSynths.Any() ? filteredSynths : synths;
-        }
-
-        /// <summary>
-        /// Removes syntheses that contain egg only or special obtain monsters as ingredients.
-        /// Does not remove syntheses for monsters that can only be synthesized with egg only or special obtain monsters as ingredients.
-        /// </summary>
-        /// <param name="synths"></param>
-        /// <param name="eggOnlyMonsters"></param>
-        /// <param name="specialMonsters"></param>
-        /// <returns></returns>
-        public static HashSet<Synthesis> RemoveRedundantSpecialSynths(this IEnumerable<Synthesis> synths, HashSet<Monster> eggOnlyMonsters, HashSet<Monster> specialMonsters)
-        {
-            Dictionary<Monster, HashSet<Synthesis>> synthsByResult = synths.GroupBy(key => key.Result).ToDictionary(group => group.Key, group => group.ToHashSet());
-            return synthsByResult.SelectMany(pair => pair.Value.FilterSynths(specialMonsters).FilterSynths(eggOnlyMonsters)).ToHashSet();
-        }
-
-        /// <summary>
-        /// Creates a pre-computed cache of data meant to be created once and used to optimize the Solver.
-        /// </summary>
-        /// <param name="monsterLocationsJson"></param>
-        /// <param name="synthesesJson"></param>
-        /// <param name="monstersJson"></param>
-        /// <param name="locationProgressionsJson"></param>
-        /// <param name="eggTypesJson"></param>
-        /// <param name="eggGradeUnlocksJson"></param>
-        /// <returns></returns>
-        public static GameData GetGameData(
-            IEnumerable<MonsterLocationJson> monsterLocationsJson,
-            IEnumerable<SynthesisJson> synthesesJson,
-            IEnumerable<MonsterJson> monstersJson,
-            IEnumerable<LocationProgression> locationProgressionsJson,
-            IEnumerable<EggTypeJson> eggTypesJson,
-            IEnumerable<EggGradeUnlockJson> eggGradeUnlocksJson)
-        {
-            Monster[] monsterIdToMonster = monstersJson.CreateMonsters();
-            Dictionary<string, Monster> monsterNameToMonster = monsterIdToMonster.ToDictionary(monster => monster.Name);
-            HashSet<Monster>[] locationProgressIdToScoutableMonsters = GetMonstersPerLocation(monsterNameToMonster, locationProgressionsJson, monsterLocationsJson).UnionSets();
-
-            Synthesis[] synthsBeforePruningSpecials = synthesesJson.CreateAllSyntheses(monsterNameToMonster).Distinct().Where(PruneRedundant).PruneDuplicateSpecialSyntheses().ToArray();
-            HashSet<Monster> synthesisableMonsters = synthsBeforePruningSpecials.Select(synth => synth.Result).ToHashSet();
-            HashSet<Monster> specialMonsters = GetSpecialMonsters(monsterIdToMonster, locationProgressIdToScoutableMonsters.Last(), synthesisableMonsters);
-            HashSet<Monster>[] locationProgressIdToEggOnlyMonsters = GetEggOnlyPerLocation(specialMonsters, locationProgressionsJson, monstersJson, eggTypesJson, eggGradeUnlocksJson).UnionSets();
-            HashSet<Monster> speciallyObtainedMonsters = GetSpeciallyObtainedMonsters(specialMonsters, locationProgressIdToEggOnlyMonsters);
-
-            Synthesis[] synthIdToSynth = synthsBeforePruningSpecials.RemoveRedundantSpecialSynths(locationProgressIdToEggOnlyMonsters.Last(), speciallyObtainedMonsters).Select((synth, id) => synth with { ID = id }).ToArray();
-            HashSet<Synthesis>[] resultMonsterIdToSynths = synthIdToSynth.GetSynthsByResult(monsterIdToMonster.Length);
-            HashSet<Synthesis>[] ingredientMonsterIdToSynths = synthIdToSynth.GetSynthsByParent(monsterIdToMonster.Length);
-            HashSet<Monster>[] specialIngredientMonsterIdToResultMonsters = synthIdToSynth.GetResultsBySpecialIngredient(monsterIdToMonster.Length);
-
-            HashSet<Monster>[] resultMonsterIdToAllIngredients = resultMonsterIdToSynths.Select(FlattenSyntheses).ToArray();
-            HashSet<Monster>[] resultMonsterIdToAllAncestors = monsterIdToMonster.Select(monster => GetAllAncestorMonsters(resultMonsterIdToAllIngredients, monster)).ToArray();
-
-            SolverIndex solverIndex = SolverIndexUtils.CreateSolverIndex(monsterIdToMonster, synthIdToSynth, locationProgressIdToScoutableMonsters, locationProgressIdToEggOnlyMonsters, speciallyObtainedMonsters);
-
-            return new GameData(
-                monsterIdToMonster,
-                monsterNameToMonster,
-                synthIdToSynth,
-                resultMonsterIdToSynths,
-                ingredientMonsterIdToSynths,
-                specialIngredientMonsterIdToResultMonsters,
-                resultMonsterIdToAllIngredients,
-                resultMonsterIdToAllAncestors,
-                locationProgressIdToScoutableMonsters,
-                locationProgressIdToEggOnlyMonsters,
-                speciallyObtainedMonsters,
-                solverIndex);
-        }
-
-        /// <summary>
-        /// Helper method that creates GameData from the json sources.
-        /// </summary>
-        /// <returns></returns>
-        public static GameData GetGameData() => GameDataUtils.GetGameData(
-                MonsterLocationsJsonUtils.GetMonsterLocationsJson(),
-                SynthesesJsonUtils.GetSynths(),
-                MonsterJsonUtils.GetMonstersJson(),
-                LocationProgressionJsonUtils.GetLocationProgressionsJson(),
-                EggTypeJsonUtils.GetEggTypesJson(),
-                EggGradeUnlockJsonUtils.GetEggGradeUnlocksJson());
-
-        /// <summary>
         /// Helper method that turns a Dictionary containing just monster names, into a proper inventory (Dictionary<Monster, int>).
         /// </summary>
         /// <param name="monstersByName"></param>
@@ -784,6 +641,8 @@ namespace Yggdrasil.Main
         /// <returns></returns>
         public static Dictionary<Monster, int> InventoryFromNames(this Dictionary<string, Monster> monstersByName, Dictionary<string, int> nameInventory)
         {
+            ArgumentNullException.ThrowIfNull(monstersByName);
+            ArgumentNullException.ThrowIfNull(nameInventory);
             Dictionary<Monster, int> inventory = [];
             foreach ((string name, int count) in nameInventory)
             {

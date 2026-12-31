@@ -1,0 +1,207 @@
+@inherits StateComponent
+@inject ISnackbar Snackbar
+
+<section class="card">
+    <div class="card__body card__body--tight">
+        <button type="button" class="lookup" @onclick="() => picking = true">
+            <MudIcon Icon="@Icons.Material.Rounded.Search" />
+            <span>@(State.RecipeMonster == null ? "Look up a monster" : "Look up another monster")</span>
+        </button>
+    </div>
+</section>
+
+@if (State.RecipeMonster is not Monster monster)
+{
+    <section class="card">
+        <div class="empty empty--tall">
+            <div class="empty__art"><MudIcon Icon="@Icons.Material.Rounded.MenuBook" /></div>
+            <h2 class="empty__title">Recipe book</h2>
+            <p>Look up a monster to see every recipe that names it, the recipes that make it, and where it can be found.</p>
+            @if (Suggestions().ToList() is { Count: > 0 } suggestions)
+            {
+                <div class="suggest">
+                    @foreach (Monster suggestion in suggestions)
+                    {
+                        <MonsterChip Monster="suggestion" OnClick="Open" />
+                    }
+                </div>
+            }
+        </div>
+    </section>
+}
+else
+{
+    GameData data = State.View.Data;
+    Recipe[] usedIn = data.SpecialIngredientMonsterIdToRecipes[monster.ID];
+    // Whether the game has recipes that this Monster could go into without being named.
+    bool familyIsTaken = data.Recipes.Any(recipe => recipe.Ingredients.OfType<FamilyIngredient>().Any(slot => slot.Family == monster.Family));
+    Recipe[] madeFrom = data.ResultMonsterIdToRecipes[monster.ID];
+    ScoutSpot[] spots = data.MonsterIdToScoutSpots[monster.ID];
+    EggSource? egg = data.MonsterIdToEggSource[monster.ID];
+    int count = State.GetCount(monster);
+
+    <section class="card">
+        <div class="hero">
+            @if (State.CanGoBackInRecipes)
+            {
+                <MudTooltip Text="Back to the monster before">
+                    <MudIconButton Icon="@Icons.Material.Rounded.ArrowBack" OnClick="State.GoBackInRecipes" aria-label="Back" />
+                </MudTooltip>
+            }
+            <MonsterSprite Monster="monster" Px="72" />
+            <div class="hero__text">
+                <h2 class="hero__name">@monster.Name</h2>
+                <MonsterMeta Monster="monster" />
+            </div>
+        </div>
+        <div class="hero__actions">
+            <button type="button" class="btn btn--primary" disabled="@(State.Target == monster)" @onclick="() => MakeTarget(monster)">
+                <MudIcon Icon="@Icons.Material.Rounded.Route" Size="Size.Small" />@(State.Target == monster ? "This is your target" : "Plan this monster")
+            </button>
+            <button type="button" class="btn" @onclick="() => AddToInventory(monster)">
+                <MudIcon Icon="@Icons.Material.Rounded.Add" Size="Size.Small" />Add to inventory@(count > 0 ? $" ({count})" : "")
+            </button>
+        </div>
+    </section>
+
+    <section class="card">
+        <header class="card__head">
+            <h2 class="card__title">Used in</h2>
+            <span class="card__aside">@(usedIn.Length == 1 ? "1 recipe" : $"{usedIn.Length} recipes")</span>
+        </header>
+        <div class="card__body">
+            @if (usedIn.Length == 0)
+            {
+                <p class="quiet">No recipe names @monster.Name.</p>
+            }
+            else
+            {
+                <ul class="recipes">
+                    @foreach (Recipe recipe in usedIn)
+                    {
+                        <li class="recipe" @key="recipe.ID">
+                            <RecipeView Recipe="recipe" Subject="monster" ShowResult="true" OnLookUp="Open" />
+                        </li>
+                    }
+                </ul>
+            }
+            @if (usedIn.Length > 0 || familyIsTaken)
+            {
+                <p class="field__hint">
+                    @(usedIn.Length > 0 ? $"These are the recipes that name {monster.Name}. " : "")@(familyIsTaken ? $"Recipes that take any {GameView.FamilyName(monster.Family)} monster are not listed here." : "")
+                </p>
+            }
+        </div>
+    </section>
+
+    <section class="card">
+        <header class="card__head">
+            <h2 class="card__title">Made from</h2>
+            <span class="card__aside">@(madeFrom.Length == 1 ? "1 recipe" : $"{madeFrom.Length} recipes")</span>
+        </header>
+        <div class="card__body">
+            @if (madeFrom.Length == 0)
+            {
+                <p class="quiet">@monster.Name cannot be synthesized.</p>
+            }
+            else
+            {
+                <ul class="recipes">
+                    @foreach (Recipe recipe in madeFrom)
+                    {
+                        <li class="recipe" @key="recipe.ID">
+                            <RecipeView Recipe="recipe" Subject="monster" OnLookUp="Open" />
+                        </li>
+                    }
+                </ul>
+            }
+        </div>
+    </section>
+
+    <section class="card">
+        <header class="card__head">
+            <h2 class="card__title">Where to find it</h2>
+            @if (spots.Length > 0)
+            {
+                <span class="card__aside">@(spots.Length == 1 ? "1 place" : $"{spots.Length} places")</span>
+            }
+        </header>
+        <div class="card__body">
+            @if (spots.Length > 0)
+            {
+                <ul class="spots__list">
+                    @foreach (ScoutSpot spot in spots)
+                    {
+                        bool locked = spot.Location.ProgressLevel > State.ProgressLevel;
+                        <li class="spot @(locked ? "spot--locked" : null)">
+                            <MudIcon Icon="@(locked ? Icons.Material.Rounded.Lock : Icons.Material.Rounded.Place)" Size="Size.Small" Class="spot__pin" />
+                            <span class="spot__name">@spot.Location.Name</span>
+                            @foreach (string note in data.GetScoutNotes(spot))
+                            {
+                                <span class="note">@note</span>
+                            }
+                            @if (locked)
+                            {
+                                <span class="note note--quiet">not unlocked yet</span>
+                            }
+                        </li>
+                    }
+                </ul>
+            }
+            @if (egg != null)
+            {
+                <EggNote Egg="egg" />
+            }
+            @if (spots.Length == 0 && egg == null)
+            {
+                <p class="quiet">
+                    @(madeFrom.Length > 0
+                        ? $"{monster.Name} cannot be scouted. Synthesis is the only way to get it."
+                        : $"{monster.Name} cannot be scouted, hatched or synthesized. It comes from outside the usual loop: a gift, an event or downloadable content.")
+                </p>
+            }
+        </div>
+    </section>
+}
+
+@if (picking)
+{
+    <MonsterPicker Mode="PickerMode.PickOne" Title="Look up a monster" Selected="State.RecipeMonster" OnPick="OnPicked" OnClose="() => picking = false" />
+}
+
+@code {
+    private bool picking;
+
+    /// <summary>
+    /// Monsters that the player is likely to want to look up: their target, and what they own.
+    /// </summary>
+    private IEnumerable<Monster> Suggestions()
+    {
+        IEnumerable<Monster> owned = State.Inventory.Keys.Select(id => State.View.Monsters[id]).OrderBy(monster => monster.Name, StringComparer.Ordinal);
+        return (State.Target != null ? owned.Prepend(State.Target) : owned).Distinct().Take(8);
+    }
+
+    private void OnPicked(Monster monster)
+    {
+        picking = false;
+        State.SetRecipeMonster(monster);
+    }
+
+    /// <summary>
+    /// Follows a Monster in a recipe to its own page.
+    /// </summary>
+    private void Open(Monster monster) => State.SetRecipeMonster(monster, remember: true);
+
+    private void MakeTarget(Monster monster)
+    {
+        State.SetTarget(monster);
+        State.SetTab(AppTab.Plan);
+    }
+
+    private void AddToInventory(Monster monster)
+    {
+        State.ChangeCount(monster, 1);
+        Snackbar.Clear();
+        Snackbar.Add($"Added {monster.Name} to your inventory", Severity.Normal);
+    }
+}

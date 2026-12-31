@@ -3,12 +3,12 @@ using System.Collections.Generic;
 using System.Linq;
 using Yggdrasil.Json;
 using Yggdrasil.Main;
-using static Yggdrasil.Json.EggGradeUnlockJsonUtils;
-using static Yggdrasil.Json.EggTypeJsonUtils;
+using static Yggdrasil.Json.GameJsonUtils;
+using static Yggdrasil.Json.LocationJsonUtils;
 using static Yggdrasil.Json.LocationProgressionJsonUtils;
 using static Yggdrasil.Json.MonsterJsonUtils;
-using static Yggdrasil.Json.MonsterLocationsJsonUtils;
-using static Yggdrasil.Json.SynthesesJsonUtils;
+using static Yggdrasil.Json.MonsterLocationJsonUtils;
+using static Yggdrasil.Json.MonsterSynthesisJsonUtils;
 using static Yggdrasil.Main.GameDataUtils;
 using static Yggdrasil.Main.SolverUtils;
 
@@ -17,20 +17,15 @@ namespace Tests
     [TestClass]
     public sealed class SolverTests
     {
-        private static readonly Lazy<GameData> s_gameData = new(GameDataUtils.GetGameData);
+        private static readonly Lazy<GameData> s_gameData = new(() => GameDataUtils.GetGameData(Game.Dqm3));
 
         private static GameData RealGameData => s_gameData.Value;
 
         private static List<GameAction> SolveByName(GameData gameData, Dictionary<string, int> inventory, string target, int progressLevel) =>
             Solve(gameData, gameData.MonsterNameToMonster.InventoryFromNames(inventory), gameData.MonsterNameToMonster[target], progressLevel);
 
-        private static bool CanAcquire(GameData gameData, Monster monster, AcquireType acquireType, int progressLevel) => acquireType switch
-        {
-            AcquireType.Scout => gameData.LocationProgressIdtoScoutableMonsters[progressLevel].Contains(monster),
-            AcquireType.Egg => gameData.LocationProgressIdToEggOnlyMonsters[progressLevel].Contains(monster),
-            AcquireType.Special => gameData.SpeciallyObtainedMonsters.Contains(monster),
-            _ => false,
-        };
+        private static bool CanAcquire(GameData gameData, Monster monster, AcquireType acquireType, int progressLevel) =>
+            gameData.GetAcquireType(monster, progressLevel) == acquireType;
 
         /// <summary>
         /// Plays the actions one by one, and fails if any of them is not possible, or if the target is not in the inventory at the end.
@@ -546,49 +541,75 @@ namespace Tests
             return -1;
         }
 
+        /// <summary>
+        /// A small made up game: a handful of Monsters of two families and three ranks, two locations, and random recipes of every shape.
+        /// </summary>
         private static GameData CreateRandomGame(Random random, int minMonsters = 6, int maxMonsters = 10, int scoutChance = 45, int minSyntheses = 4, int maxSyntheses = 12)
         {
-            string[] families = ["Slime", "Dragon"];
-            string[] ranks = ["G", "F", "E"];
+            const int familyCount = 2;
+            const int rankCount = 3;
+            // The json ID of the placeholder for "any Monster of this family and rank".
+            static int Placeholder(int family, int rank) => 1000 + family * 10 + rank;
+
             int monsterCount = random.Next(minMonsters, maxMonsters);
             List<MonsterJson> monstersJson = [];
             List<MonsterLocationJson> monsterLocationsJson = [];
-            List<string> names = [];
             for (int i = 0; i < monsterCount; i++)
             {
                 string name = $"M{i}";
-                names.Add(name);
-                monstersJson.Add(new MonsterJson(i + 1, random.Next(1, 3), random.Next(1, 4), i + 1, name, null, null, name, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null));
+                monstersJson.Add(new MonsterJson(i + 1, random.Next(1, familyCount + 1), random.Next(1, rankCount + 1), i + 1, name, name, null));
                 int roll = random.Next(100);
                 if (roll < scoutChance)
                 {
                     // Scoutable from the start, or only after the second area is unlocked.
-                    string location = roll < scoutChance * 2 / 3 ? "L0" : "L1";
-                    monsterLocationsJson.Add(new MonsterLocationJson(i + 1, name, name, [new LocationJson(location, location, [], [], false)]));
+                    int locationId = roll < scoutChance * 2 / 3 ? 1 : 2;
+                    monsterLocationsJson.Add(new MonsterLocationJson(i + 1, i + 1, locationId, null, null, null, null, false, null));
+                }
+            }
+            for (int family = 1; family <= familyCount; family++)
+            {
+                for (int rank = 1; rank <= rankCount; rank++)
+                {
+                    monstersJson.Add(new MonsterJson(Placeholder(family, rank), family, rank, null, $"{(FamilyType)family} Family ({(RankType)rank})", $"family-{family}-{rank}", null));
                 }
             }
 
-            string Ingredient() => random.Next(100) < 30
-                ? $"{families[random.Next(families.Length)]} Family ({ranks[random.Next(ranks.Length)]})"
-                : names[random.Next(names.Count)];
+            int Monster() => random.Next(monsterCount) + 1;
 
-            List<SynthesisJson> synthesesJson = [];
+            int Ingredient()
+            {
+                if (random.Next(100) < 30)
+                {
+                    int family = random.Next(familyCount) + 1;
+                    return Placeholder(family, random.Next(rankCount) + 1);
+                }
+                return Monster();
+            }
+
+            List<MonsterSynthesisJson> synthesesJson = [];
             int synthCount = random.Next(minSyntheses, maxSyntheses);
             for (int i = 0; i < synthCount; i++)
             {
-                string result = names[random.Next(names.Count)];
+                int result = Monster();
                 if (random.Next(100) < 12)
                 {
-                    synthesesJson.Add(new GrandparentSynthesisJson(result, names[random.Next(names.Count)], names[random.Next(names.Count)], names[random.Next(names.Count)], names[random.Next(names.Count)]));
+                    int grandparent1A = Monster();
+                    int grandparent1B = Monster();
+                    int grandparent2A = Monster();
+                    int grandparent2B = Monster();
+                    synthesesJson.Add(new MonsterSynthesisJson(i + 1, result, null, null, grandparent1A, grandparent1B, grandparent2A, grandparent2B));
                 }
                 else
                 {
-                    synthesesJson.Add(new ParentSynthesisJson(result, Ingredient(), Ingredient()));
+                    int parent1 = Ingredient();
+                    int parent2 = Ingredient();
+                    synthesesJson.Add(new MonsterSynthesisJson(i + 1, result, parent1, parent2, null, null, null, null));
                 }
             }
 
-            List<LocationProgression> locationProgressionsJson = [new("L0", 1, null, null), new("L1", 2, null, null)];
-            return GameDataUtils.GetGameData(monsterLocationsJson, synthesesJson, monstersJson, locationProgressionsJson, new List<EggTypeJson>(), new List<EggGradeUnlockJson>());
+            List<LocationJson> locationsJson = [new(1, "L0", "l0"), new(2, "L1", "l1")];
+            List<LocationProgression> locationProgressionsJson = [new("L0", 1), new("L1", 2)];
+            return GameDataUtils.GetGameData(Game.Dqm3, new GameJson(monstersJson, synthesesJson, monsterLocationsJson, locationsJson, locationProgressionsJson, [], [], [], [], [], []));
         }
     }
 }

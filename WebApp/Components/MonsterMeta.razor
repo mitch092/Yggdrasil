@@ -1,0 +1,11 @@
+<span class="meta">
+    <span class="meta__num">#@(Monster.Number)</span>
+    <FamilyIcon Family="Monster.Family" />
+    <span class="meta__family">@GameView.FamilyName(Monster.Family)</span>
+    <RankTag Rank="Monster.Rank" />
+</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public Monster Monster { get; set; } = default!;
+}

@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "webapp",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": [
+        "run",
+        "--project",
+        "WebApp",
+        "--launch-profile",
+        "http"
+      ],
+      "port": 5000
+    }
+  ]
+}

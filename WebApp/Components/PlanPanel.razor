@@ -1,0 +1,334 @@
+@inherits StateComponent
+@inject ISnackbar Snackbar
+
+@{
+    PlanView? plan = State.Plan;
+    Refresh(plan);
+}
+<section class="card plan">
+    @if (State.Target is not Monster target)
+    {
+        <div class="empty empty--tall">
+            <div class="empty__art"><MudIcon Icon="@Icons.Material.Rounded.Route" /></div>
+            <h2 class="empty__title">No target yet</h2>
+            <p>Choose the monster you want. The shortest way to get it shows up here, and updates as you change your inventory.</p>
+            <button type="button" class="btn btn--primary" @onclick="() => picking = true">Choose a target</button>
+        </div>
+    }
+    else
+    {
+        <header class="plan__head">
+            <button type="button" class="plan__sprite" title="@($"Look up {target.Name}")" @onclick="() => LookUp(target)">
+                <MonsterSprite Monster="target" Px="52" />
+            </button>
+            <div class="plan__heading">
+                <span class="eyebrow">Plan for</span>
+                <h2 class="plan__name">@target.Name</h2>
+            </div>
+            @if (State.CanUndo)
+            {
+                <MudTooltip Text="@($"Undo: {State.UndoDescription}")">
+                    <MudIconButton Icon="@Icons.Material.Rounded.Undo" OnClick="Undo" aria-label="Undo" />
+                </MudTooltip>
+            }
+        </header>
+
+        @if (State.PlanError is string error)
+        {
+            <div class="notice notice--error">
+                <MudIcon Icon="@Icons.Material.Rounded.ErrorOutline" />
+                <div>
+                    <h3 class="notice__title">The planner ran into a problem</h3>
+                    <p>@error</p>
+                </div>
+            </div>
+        }
+        else if (plan == null || (plan.Steps.Count == 0 && !State.IsPlanCurrent))
+        {
+            <div class="working">
+                <MudProgressCircular Indeterminate="true" Size="Size.Small" Color="Color.Primary" />
+                <span>Working out the shortest plan…</span>
+            </div>
+        }
+        else if (plan.Steps.Count == 0 && plan.TargetOwned)
+        {
+            <div class="notice notice--ok">
+                <MudIcon Icon="@(State.StepsDone > 0 ? Icons.Material.Rounded.Celebration : Icons.Material.Rounded.CheckCircle)" />
+                <div>
+                    <h3 class="notice__title">@(State.StepsDone > 0 ? $"{target.Name} is yours" : $"You already have {target.Name}")</h3>
+                    <p>@(State.StepsDone > 0 ? "That was the last step of the plan." : "It is in your inventory, so there is nothing left to do.")</p>
+                    <button type="button" class="btn btn--primary" @onclick="() => picking = true">Choose the next target</button>
+                </div>
+            </div>
+        }
+        else if (plan.Steps.Count == 0)
+        {
+            <div class="notice notice--warn">
+                <MudIcon Icon="@Icons.Material.Rounded.Lock" />
+                <div>
+                    <h3 class="notice__title">@target.Name is out of reach for now</h3>
+                    @if (plan.UnlockLevel >= 0 && plan.UnlockLevel < State.View.Data.Locations.Length)
+                    {
+                        Location unlock = State.View.Data.Locations[plan.UnlockLevel];
+                        <p>There is no way to get it yet: not out of your inventory, and not in the places you have unlocked. That changes once you reach <strong>@unlock.Name</strong>.</p>
+                        <button type="button" class="btn btn--primary" @onclick="() => State.SetProgressLevel(unlock.ProgressLevel)">I have unlocked it</button>
+                    }
+                    else
+                    {
+                        <p>The game's data has no way to get it.</p>
+                    }
+                </div>
+            </div>
+        }
+        else
+        {
+            int total = State.StepsDone + plan.Steps.Count;
+            <div class="plan__status">
+                <div class="plan__count"><strong>@plan.Steps.Count</strong> @(plan.Steps.Count == 1 ? "step" : "steps") to go</div>
+                @if (!State.IsPlanCurrent)
+                {
+                    <span class="status status--busy"><MudProgressCircular Indeterminate="true" Size="Size.Small" Class="status__spin" />Updating…</span>
+                }
+                else if (plan.IsShortest)
+                {
+                    <MudTooltip Text="No shorter list of steps exists for your inventory and progress.">
+                        <span class="status status--ok"><MudIcon Icon="@Icons.Material.Rounded.Verified" Size="Size.Small" />Shortest possible</span>
+                    </MudTooltip>
+                }
+                else if (State.IsSearching)
+                {
+                    <MudTooltip Text="This plan works. The planner is still checking whether a shorter one exists.">
+                        <span class="status status--busy"><MudProgressCircular Indeterminate="true" Size="Size.Small" Class="status__spin" />Looking for a shorter plan…</span>
+                    </MudTooltip>
+                }
+                else
+                {
+                    <MudTooltip Text="This plan works, but the planner stopped before it could rule out a shorter one: your browser cannot run it in the background.">
+                        <span class="status status--busy"><MudIcon Icon="@Icons.Material.Rounded.HelpOutline" Size="Size.Small" />Not proven shortest</span>
+                    </MudTooltip>
+                }
+            </div>
+            @if (State.StepsDone > 0)
+            {
+                <div class="meter meter--plan" role="progressbar" aria-valuemin="0" aria-valuemax="@total" aria-valuenow="@State.StepsDone" aria-label="Steps done">
+                    <div class="meter__fill" style="@($"width:{State.StepsDone * 100 / total}%")"></div>
+                </div>
+            }
+            <div class="facts">
+                @if (scouts > 0)
+                {
+                    <span class="fact fact--scout">@scouts to scout</span>
+                }
+                @if (eggs > 0)
+                {
+                    <span class="fact fact--egg">@eggs to hatch</span>
+                }
+                @if (specials > 0)
+                {
+                    <span class="fact fact--special">@specials special</span>
+                }
+                @if (syntheses > 0)
+                {
+                    <span class="fact fact--synthesize">@(syntheses == 1 ? "1 synthesis" : $"{syntheses} syntheses")</span>
+                }
+            </div>
+            @if (uses.Count > 0)
+            {
+                // A plan that draws on dozens of owned monsters would push its first step off the screen, so a long list starts folded.
+                int usesListed = allUses || uses.Count <= UsesShown + 1 ? uses.Count : UsesShown;
+                <div class="uses">
+                    <span class="uses__label">Uses from your inventory</span>
+                    <div class="uses__chips">
+                        @foreach ((Monster monster, int count) in uses.Take(usesListed))
+                        {
+                            <MonsterChip Monster="monster" OnClick="LookUp">
+                                @if (count > 1)
+                                {
+                                    <span class="chip__tag">×@count</span>
+                                }
+                            </MonsterChip>
+                        }
+                        @if (usesListed < uses.Count)
+                        {
+                            <button type="button" class="chip chip--more" @onclick="() => allUses = true">+@(uses.Count - usesListed) more</button>
+                        }
+                    </div>
+                </div>
+            }
+
+            <div class="next">
+                <div class="next__label">
+                    <span>@(State.StepsDone == 0 ? "Start here" : "Next")</span>
+                    <span class="next__of">Step @(State.StepsDone + 1) of @total</span>
+                </div>
+                <PlanStepView @key="(plan.Steps[0], plan.Steps.Count)" Step="plan.Steps[0]" Expanded="true" Owned="owned[0]" OnLookUp="LookUp" />
+                <button type="button" class="btn btn--primary btn--large btn--block" disabled="@(!State.IsPlanCurrent)" @onclick="Done">
+                    <MudIcon Icon="@Icons.Material.Rounded.Check" Size="Size.Small" />Done
+                </button>
+            </div>
+
+            @if (plan.Steps.Count > 1)
+            {
+                int listed = Math.Min(plan.Steps.Count - 1, shown);
+                int hidden = plan.Steps.Count - 1 - listed;
+                <div class="then">
+                    <h3 class="then__title">After that</h3>
+                    <ol class="steps">
+                        @foreach (int index in Enumerable.Range(1, listed))
+                        {
+                            <li class="steps__item" @key="index">
+                                <span class="steps__num">@(State.StepsDone + index + 1)</span>
+                                <PlanStepView Step="plan.Steps[index]" Owned="owned[index]" OnLookUp="LookUp" />
+                            </li>
+                        }
+                    </ol>
+                    @if (hidden > 0)
+                    {
+                        <button type="button" class="btn btn--quiet btn--block" @onclick="() => shown += MoreShown">
+                            Show @Math.Min(MoreShown, hidden) more @(hidden > MoreShown ? $"of the {hidden} steps after these" : (hidden == 1 ? "step" : "steps"))
+                        </button>
+                    }
+                </div>
+            }
+        }
+    }
+</section>
+
+@if (picking)
+{
+    <MonsterPicker Mode="PickerMode.PickOne" Title="Choose your target" Selected="State.Target" OnPick="OnTargetPicked" OnClose="() => picking = false" />
+}
+
+@code {
+    // A long plan is listed a part at a time: one for the hardest monsters has hundreds of steps.
+    private const int FirstShown = 15;
+    private const int MoreShown = 50;
+    private const int UsesShown = 8;
+
+    private bool picking;
+    private bool allUses;
+    private int shown = FirstShown;
+    private Monster? shownFor;
+    private PlanView? summarized;
+    private int scouts;
+    private int eggs;
+    private int specials;
+    private int syntheses;
+    private List<(Monster Monster, int Count)> uses = [];
+    private bool[][] owned = [];
+
+    /// <summary>
+    /// Works out what the panel says about a plan besides its steps: how many steps there are of each kind,
+    /// and which ingredients come out of the inventory instead of out of an earlier step.
+    /// </summary>
+    private void Refresh(PlanView? plan)
+    {
+        if (State.Target != shownFor)
+        {
+            shownFor = State.Target;
+            shown = FirstShown;
+            allUses = false;
+        }
+        if (ReferenceEquals(plan, summarized))
+        {
+            return;
+        }
+        summarized = plan;
+        scouts = eggs = specials = syntheses = 0;
+        uses = [];
+        owned = [];
+        if (plan == null)
+        {
+            return;
+        }
+
+        Monster[] monsters = State.View.Monsters;
+        Dictionary<int, int> made = [];
+        Dictionary<int, int> taken = [];
+        owned = new bool[plan.Steps.Count][];
+        for (int i = 0; i < plan.Steps.Count; i++)
+        {
+            PlanStep step = plan.Steps[i];
+            switch (step.Kind)
+            {
+                case StepKind.Scout:
+                    scouts++;
+                    break;
+                case StepKind.Egg:
+                    eggs++;
+                    break;
+                case StepKind.Synthesize:
+                    syntheses++;
+                    break;
+                default:
+                    specials++;
+                    break;
+            }
+            owned[i] = new bool[step.IngredientIds.Length];
+            for (int j = 0; j < step.IngredientIds.Length; j++)
+            {
+                int id = step.IngredientIds[j];
+                if (made.GetValueOrDefault(id) > 0)
+                {
+                    made[id]--;
+                }
+                else
+                {
+                    owned[i][j] = true;
+                    taken[id] = taken.GetValueOrDefault(id) + 1;
+                }
+            }
+            made[step.MonsterId] = made.GetValueOrDefault(step.MonsterId) + 1;
+        }
+        uses = taken
+            .Where(entry => entry.Key >= 0 && entry.Key < monsters.Length)
+            .Select(entry => (Monster: monsters[entry.Key], Count: entry.Value))
+            .OrderBy(entry => entry.Monster.Name, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    private void LookUp(Monster monster)
+    {
+        State.SetRecipeMonster(monster);
+        State.SetTab(AppTab.Recipes);
+    }
+
+    private void OnTargetPicked(Monster monster)
+    {
+        picking = false;
+        State.SetTarget(monster);
+    }
+
+    private void Done()
+    {
+        int before = State.StepsDone;
+        State.CompleteNextStep();
+        if (State.StepsDone == before || State.UndoDescription is not string description)
+        {
+            return;
+        }
+        int undoCount = State.UndoCount;
+        Snackbar.Clear();
+        Snackbar.Add(description, Severity.Normal, options =>
+        {
+            options.Action = "Undo";
+            options.ActionColor = Color.Primary;
+            options.OnClick = _ =>
+            {
+                // Only if this step is still the latest thing to undo.
+                if (State.UndoCount == undoCount)
+                {
+                    State.Undo();
+                }
+                return Task.CompletedTask;
+            };
+        });
+    }
+
+    private void Undo()
+    {
+        // The snack bar may still be offering to undo the same thing. Left up, its button would be out of date.
+        Snackbar.Clear();
+        State.Undo();
+    }
+}

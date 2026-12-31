@@ -1,0 +1,18 @@
+@inject AppState State
+
+<img class="sprite @Class" src="@State.View.SpriteUrl(Monster)" width="@Px" height="@Px" alt="" loading="lazy" decoding="async" draggable="false"
+     onerror="this.onerror=null;this.src='sprites/unknown-thumb.png'" />
+
+@code {
+    [Parameter, EditorRequired]
+    public Monster Monster { get; set; } = default!;
+
+    /// <summary>
+    /// The width and height on screen. The files are 75 pixels square.
+    /// </summary>
+    [Parameter]
+    public int Px { get; set; } = 40;
+
+    [Parameter]
+    public string? Class { get; set; }
+}

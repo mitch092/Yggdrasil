@@ -1,0 +1,604 @@
+[
+  {
+    "LocationId": 14,
+    "Name": "Battle Arena Lobby",
+    "JapaneseName": "拠点 - 闘技場ロビー",
+    "Identifier": "battle-arena-lobby",
+    "MapId": 7
+  },
+  {
+    "LocationId": 12,
+    "Name": "Boughborough",
+    "JapaneseName": "拠点 - 街",
+    "Identifier": "boughborough",
+    "MapId": 6
+  },
+  {
+    "LocationId": 26,
+    "Name": "Boughborough - Arena",
+    "JapaneseName": "拠点 - 闘技場",
+    "Identifier": "boughborough-arena",
+    "MapId": 7
+  },
+  {
+    "LocationId": 22,
+    "Name": "Boughborough - House #1",
+    "JapaneseName": "拠点 - 民家 - 0",
+    "Identifier": "boughborough-house-1",
+    "MapId": 9
+  },
+  {
+    "LocationId": 23,
+    "Name": "Boughborough - House #2",
+    "JapaneseName": "拠点 - 民家 - 1",
+    "Identifier": "boughborough-house-2",
+    "MapId": 10
+  },
+  {
+    "LocationId": 24,
+    "Name": "Boughborough - House #3",
+    "JapaneseName": "拠点 - 民家 - 2",
+    "Identifier": "boughborough-house-3",
+    "MapId": 11
+  },
+  {
+    "LocationId": 25,
+    "Name": "Boughborough - House #4",
+    "JapaneseName": "拠点 - 民家 - 3",
+    "Identifier": "boughborough-house-4",
+    "MapId": 12
+  },
+  {
+    "LocationId": 27,
+    "Name": "Boughborough - Medal Shop",
+    "JapaneseName": "拠点 - ちいさなメダル交換所",
+    "Identifier": "boughborough-medal-shop",
+    "MapId": 14
+  },
+  {
+    "LocationId": 65,
+    "Name": "Doomboog, Level 1",
+    "JapaneseName": "ジュヒョウ - 塔 - 1F",
+    "Identifier": "doomboog-level-1",
+    "MapId": 29
+  },
+  {
+    "LocationId": 66,
+    "Name": "Doomboog, Level 2",
+    "JapaneseName": "ジュヒョウ - 塔 - 2F",
+    "Identifier": "doomboog-level-2",
+    "MapId": 30
+  },
+  {
+    "LocationId": 67,
+    "Name": "Doomboog, Level 3",
+    "JapaneseName": "ジュヒョウ - 塔 - 3F",
+    "Identifier": "doomboog-level-3",
+    "MapId": 31
+  },
+  {
+    "LocationId": 68,
+    "Name": "Doomborg, Roof",
+    "JapaneseName": "ジュヒョウ - 塔 - 屋上",
+    "Identifier": "doomborg-roof",
+    "MapId": 32
+  },
+  {
+    "LocationId": 70,
+    "Name": "Fruit Platteau",
+    "JapaneseName": "タイジュ - 森",
+    "Identifier": "fruit-platteau",
+    "MapId": 40
+  },
+  {
+    "LocationId": 35,
+    "Name": "Grave Grove",
+    "JapaneseName": "タイボク - 竹林",
+    "Identifier": "grave-grove",
+    "MapId": 28
+  },
+  {
+    "LocationId": 13,
+    "Name": "Item Shop",
+    "JapaneseName": "拠点 - 道具屋",
+    "Identifier": "item-shop",
+    "MapId": 13
+  },
+  {
+    "LocationId": 62,
+    "Name": "Jokull Glacier",
+    "JapaneseName": "ジュヒョウ - 氷原",
+    "Identifier": "jokull-glacier",
+    "MapId": 33
+  },
+  {
+    "LocationId": 63,
+    "Name": "Klakatorf Icefield",
+    "JapaneseName": "ジュヒョウ - 雪山のふもと",
+    "Identifier": "klakatorf-icefield",
+    "MapId": 33
+  },
+  {
+    "LocationId": 71,
+    "Name": "Lake Nectarine",
+    "JapaneseName": "タイジュ - 湖",
+    "Identifier": "lake-nectarine",
+    "MapId": 40
+  },
+  {
+    "LocationId": 36,
+    "Name": "Lament's Roost, Entrance",
+    "JapaneseName": "魔界 - エリア",
+    "Identifier": "laments-roost,-entrance",
+    "MapId": 57
+  },
+  {
+    "LocationId": 37,
+    "Name": "Lament's Roost, Level 1",
+    "JapaneseName": "魔界 - 愁嘆の魔巣 - 1F",
+    "Identifier": "laments-roost,-level-1",
+    "MapId": 41
+  },
+  {
+    "LocationId": 46,
+    "Name": "Lament's Roost, Level 10",
+    "JapaneseName": "魔界 - 愁嘆の魔巣 - 10F",
+    "Identifier": "laments-roost,-level-10",
+    "MapId": 50
+  },
+  {
+    "LocationId": 47,
+    "Name": "Lament's Roost, Level 11",
+    "JapaneseName": "魔界 - 愁嘆の魔巣 - 11F",
+    "Identifier": "laments-roost,-level-11",
+    "MapId": 51
+  },
+  {
+    "LocationId": 48,
+    "Name": "Lament's Roost, Level 12",
+    "JapaneseName": "魔界 - 愁嘆の魔巣 - 12F",
+    "Identifier": "laments-roost,-level-12",
+    "MapId": 52
+  },
+  {
+    "LocationId": 49,
+    "Name": "Lament's Roost, Level 13",
+    "JapaneseName": "魔界 - 愁嘆の魔巣 - 13F",
+    "Identifier": "laments-roost,-level-13",
+    "MapId": 53
+  },
+  {
+    "LocationId": 50,
+    "Name": "Lament's Roost, Level 14",
+    "JapaneseName": "魔界 - 愁嘆の魔巣 - 14F",
+    "Identifier": "laments-roost,-level-14",
+    "MapId": 54
+  },
+  {
+    "LocationId": 51,
+    "Name": "Lament's Roost, Level 15",
+    "JapaneseName": "魔界 - 愁嘆の魔巣 - 15F",
+    "Identifier": "laments-roost,-level-15",
+    "MapId": 55
+  },
+  {
+    "LocationId": 38,
+    "Name": "Lament's Roost, Level 2",
+    "JapaneseName": "魔界 - 愁嘆の魔巣 - 2F",
+    "Identifier": "laments-roost,-level-2",
+    "MapId": 42
+  },
+  {
+    "LocationId": 39,
+    "Name": "Lament's Roost, Level 3",
+    "JapaneseName": "魔界 - 愁嘆の魔巣 - 3F",
+    "Identifier": "laments-roost,-level-3",
+    "MapId": 43
+  },
+  {
+    "LocationId": 40,
+    "Name": "Lament's Roost, Level 4",
+    "JapaneseName": "魔界 - 愁嘆の魔巣 - 4F",
+    "Identifier": "laments-roost,-level-4",
+    "MapId": 44
+  },
+  {
+    "LocationId": 41,
+    "Name": "Lament's Roost, Level 5",
+    "JapaneseName": "魔界 - 愁嘆の魔巣 - 5F",
+    "Identifier": "laments-roost,-level-5",
+    "MapId": 45
+  },
+  {
+    "LocationId": 42,
+    "Name": "Lament's Roost, Level 6",
+    "JapaneseName": "魔界 - 愁嘆の魔巣 - 6F",
+    "Identifier": "laments-roost,-level-6",
+    "MapId": 46
+  },
+  {
+    "LocationId": 43,
+    "Name": "Lament's Roost, Level 7",
+    "JapaneseName": "魔界 - 愁嘆の魔巣 - 7F",
+    "Identifier": "laments-roost,-level-7",
+    "MapId": 47
+  },
+  {
+    "LocationId": 44,
+    "Name": "Lament's Roost, Level 8",
+    "JapaneseName": "魔界 - 愁嘆の魔巣 - 8F",
+    "Identifier": "laments-roost,-level-8",
+    "MapId": 48
+  },
+  {
+    "LocationId": 45,
+    "Name": "Lament's Roost, Level 9",
+    "JapaneseName": "魔界 - 愁嘆の魔巣 - 9F",
+    "Identifier": "laments-roost,-level-9",
+    "MapId": 49
+  },
+  {
+    "LocationId": 52,
+    "Name": "Lament's Roost, Lucifus's Nest",
+    "JapaneseName": "魔界 - 愁嘆の魔巣 - 頂上",
+    "Identifier": "laments-roost,-lucifuss-nest",
+    "MapId": 56
+  },
+  {
+    "LocationId": 54,
+    "Name": "Lament's Roost, Michelos's Enchantment",
+    "JapaneseName": "愁嘆の魔巣_異空間",
+    "Identifier": "laments-roost-micheloss-enchantment",
+    "MapId": 60
+  },
+  {
+    "LocationId": 58,
+    "Name": "Memory Hall Gardens",
+    "JapaneseName": "タイボク - 庭園",
+    "Identifier": "memory-hall-gardens",
+    "MapId": 28
+  },
+  {
+    "LocationId": 60,
+    "Name": "Memory Hall, Basement",
+    "JapaneseName": "タイボク - からくり屋敷 - B1F",
+    "Identifier": "memory-hall-basement",
+    "MapId": 26
+  },
+  {
+    "LocationId": 59,
+    "Name": "Memory Hall, Level 1",
+    "JapaneseName": "タイボク - からくり屋敷 - 1F",
+    "Identifier": "memory-hall-level-1",
+    "MapId": 25
+  },
+  {
+    "LocationId": 61,
+    "Name": "Memory Hall, Shrine",
+    "JapaneseName": "タイボク - からくり屋敷 - B2F",
+    "Identifier": "memory-hall-shrine",
+    "MapId": 27
+  },
+  {
+    "LocationId": 15,
+    "Name": "Mini Medal Swap Shop",
+    "JapaneseName": "拠点 - メダル交換所",
+    "Identifier": "mini-medal-swap-shop",
+    "MapId": 14
+  },
+  {
+    "LocationId": 64,
+    "Name": "Mount Snorfjall",
+    "JapaneseName": "ジュヒョウ - 山頂",
+    "Identifier": "mount-snorfjall",
+    "MapId": 33
+  },
+  {
+    "LocationId": 17,
+    "Name": "Paddock",
+    "JapaneseName": "拠点 - 牧場",
+    "Identifier": "paddock",
+    "MapId": 5
+  },
+  {
+    "LocationId": 72,
+    "Name": "Pineapple Palace, Lower Ring",
+    "JapaneseName": "タイジュ - パインパレス - 1F",
+    "Identifier": "pineapple-palace-lower-ring",
+    "MapId": 34
+  },
+  {
+    "LocationId": 73,
+    "Name": "Pineapple Palace, Upper Ring",
+    "JapaneseName": "タイジュ - パインパレス - 2F",
+    "Identifier": "pineapple-palace-upper-ring",
+    "MapId": 35
+  },
+  {
+    "LocationId": 57,
+    "Name": "Shiden's Terraces",
+    "JapaneseName": "タイボク - 棚田",
+    "Identifier": "shidens-terraces",
+    "MapId": 28
+  },
+  {
+    "LocationId": 5,
+    "Name": "Shrine of Serenity, Interior",
+    "JapaneseName": "カレキ - 祠ダンジョンB1F",
+    "Identifier": "shrine-of-serenity-interior",
+    "MapId": 16
+  },
+  {
+    "LocationId": 7,
+    "Name": "Shrine of Serenity, the Avian Haven",
+    "JapaneseName": "カレキ - 祠ダンジョン祭壇",
+    "Identifier": "shrine-of-serenity",
+    "MapId": 18
+  },
+  {
+    "LocationId": 6,
+    "Name": "Shrine of Serenity, the Place of Peace",
+    "JapaneseName": "カレキ - 祠ダンジョンB2F",
+    "Identifier": "shrine-of-serenity-the-place-of-peace",
+    "MapId": 17
+  },
+  {
+    "LocationId": 30,
+    "Name": "Soleil Sands",
+    "JapaneseName": "マルタ - 地上",
+    "Identifier": "soleil-sands",
+    "MapId": 23
+  },
+  {
+    "LocationId": 16,
+    "Name": "Tavern",
+    "JapaneseName": "拠点 - 酒場",
+    "Identifier": "tavern",
+    "MapId": 8
+  },
+  {
+    "LocationId": 74,
+    "Name": "The Cornucopion, Basement",
+    "JapaneseName": "タイジュ - 神殿 - B1F",
+    "Identifier": "the-cornucopion-basement",
+    "MapId": 36
+  },
+  {
+    "LocationId": 77,
+    "Name": "The Cornucopion, Festival Hall",
+    "JapaneseName": "タイジュ - 神殿 - 3F",
+    "Identifier": "the-cornucopion-festival-hall",
+    "MapId": 39
+  },
+  {
+    "LocationId": 75,
+    "Name": "The Cornucopion, Level 1",
+    "JapaneseName": "タイジュ - 神殿 - 1F",
+    "Identifier": "the-cornucopion-level-1",
+    "MapId": 37
+  },
+  {
+    "LocationId": 76,
+    "Name": "The Cornucopion, Level 2",
+    "JapaneseName": "タイジュ - 神殿 - 2F",
+    "Identifier": "the-cornucopion-level-2",
+    "MapId": 38
+  },
+  {
+    "LocationId": 69,
+    "Name": "The Growing Plains",
+    "JapaneseName": "タイジュ - 草原",
+    "Identifier": "the-growing-plains",
+    "MapId": 40
+  },
+  {
+    "LocationId": 98,
+    "Name": "The Mega Mole Hole",
+    "JapaneseName": "潜ダンジョン - ルーム",
+    "Identifier": "the-mega-mole-hole",
+    "MapId": 58
+  },
+  {
+    "LocationId": 99,
+    "Name": "The Mega Mole Hole - 1",
+    "JapaneseName": "潜ダンジョン - フロア - 1",
+    "Identifier": "the-mega-mole-hole---1",
+    "MapId": 59
+  },
+  {
+    "LocationId": 108,
+    "Name": "The Mega Mole Hole - 10",
+    "JapaneseName": "潜ダンジョン - フロア - 10",
+    "Identifier": "the-mega-mole-hole---10",
+    "MapId": 68
+  },
+  {
+    "LocationId": 109,
+    "Name": "The Mega Mole Hole - 11",
+    "JapaneseName": "潜ダンジョン - フロア - 11",
+    "Identifier": "the-mega-mole-hole---11",
+    "MapId": 69
+  },
+  {
+    "LocationId": 111,
+    "Name": "The Mega Mole Hole - 12",
+    "JapaneseName": "潜ダンジョン - フロア - 12",
+    "Identifier": "the-mega-mole-hole---12",
+    "MapId": 70
+  },
+  {
+    "LocationId": 112,
+    "Name": "The Mega Mole Hole - 13",
+    "JapaneseName": "潜ダンジョン - フロア - 13",
+    "Identifier": "the-mega-mole-hole---13",
+    "MapId": 71
+  },
+  {
+    "LocationId": 114,
+    "Name": "The Mega Mole Hole - 14",
+    "JapaneseName": "潜ダンジョン - フロア - 14",
+    "Identifier": "the-mega-mole-hole---14",
+    "MapId": 82
+  },
+  {
+    "LocationId": 113,
+    "Name": "The Mega Mole Hole - 15",
+    "JapaneseName": "潜ダンジョン - フロア - 15",
+    "Identifier": "the-mega-mole-hole---15",
+    "MapId": 72
+  },
+  {
+    "LocationId": 100,
+    "Name": "The Mega Mole Hole - 2",
+    "JapaneseName": "潜ダンジョン - フロア - 2",
+    "Identifier": "the-mega-mole-hole---2",
+    "MapId": 60
+  },
+  {
+    "LocationId": 101,
+    "Name": "The Mega Mole Hole - 3",
+    "JapaneseName": "潜ダンジョン - フロア - 3",
+    "Identifier": "the-mega-mole-hole---3",
+    "MapId": 61
+  },
+  {
+    "LocationId": 102,
+    "Name": "The Mega Mole Hole - 4",
+    "JapaneseName": "潜ダンジョン - フロア - 4",
+    "Identifier": "the-mega-mole-hole---4",
+    "MapId": 62
+  },
+  {
+    "LocationId": 103,
+    "Name": "The Mega Mole Hole - 5",
+    "JapaneseName": "潜ダンジョン - フロア - 5",
+    "Identifier": "the-mega-mole-hole---5",
+    "MapId": 63
+  },
+  {
+    "LocationId": 104,
+    "Name": "The Mega Mole Hole - 6",
+    "JapaneseName": "潜ダンジョン - フロア - 6",
+    "Identifier": "the-mega-mole-hole---6",
+    "MapId": 64
+  },
+  {
+    "LocationId": 105,
+    "Name": "The Mega Mole Hole - 7",
+    "JapaneseName": "潜ダンジョン - フロア - 7",
+    "Identifier": "the-mega-mole-hole---7",
+    "MapId": 65
+  },
+  {
+    "LocationId": 106,
+    "Name": "The Mega Mole Hole - 8",
+    "JapaneseName": "潜ダンジョン - フロア - 8",
+    "Identifier": "the-mega-mole-hole---8",
+    "MapId": 66
+  },
+  {
+    "LocationId": 107,
+    "Name": "The Mega Mole Hole - 9",
+    "JapaneseName": "潜ダンジョン - フロア - 9",
+    "Identifier": "the-mega-mole-hole---9",
+    "MapId": 67
+  },
+  {
+    "LocationId": 2,
+    "Name": "The Parchland",
+    "JapaneseName": "カレキ - 荒野",
+    "Identifier": "the-parchland",
+    "MapId": 19
+  },
+  {
+    "LocationId": 10,
+    "Name": "The Petal Portals",
+    "JapaneseName": "拠点 - 扉の間",
+    "Identifier": "the-petal-portals",
+    "MapId": 3
+  },
+  {
+    "LocationId": 55,
+    "Name": "The Scout Run",
+    "JapaneseName": "拠点 - サファリパーク",
+    "Identifier": "the-scout-run",
+    "MapId": 91
+  },
+  {
+    "LocationId": 4,
+    "Name": "The Sogswamp",
+    "JapaneseName": "カレキ - 湿原",
+    "Identifier": "the-sogswamp",
+    "MapId": 19
+  },
+  {
+    "LocationId": 3,
+    "Name": "The Spelunk",
+    "JapaneseName": "カレキ - 洞窟ダンジョン",
+    "Identifier": "the-spelunk",
+    "MapId": 15
+  },
+  {
+    "LocationId": 11,
+    "Name": "The Starry Shrine",
+    "JapaneseName": "拠点 - 星降りのほこら",
+    "Identifier": "the-starry-shrine",
+    "MapId": 3
+  },
+  {
+    "LocationId": 34,
+    "Name": "The Sunken Ship, Hidden Grotto",
+    "JapaneseName": "マルタ - 沈没船 - ボス",
+    "Identifier": "the-sunken-ship,-hidden-grotto",
+    "MapId": 22
+  },
+  {
+    "LocationId": 32,
+    "Name": "The Sunken Ship, Lower Deck",
+    "JapaneseName": "マルタ - 沈没船 - 下層",
+    "Identifier": "the-sunken-ship,-lower-deck",
+    "MapId": 20
+  },
+  {
+    "LocationId": 33,
+    "Name": "The Sunken Ship, Upper Deck",
+    "JapaneseName": "マルタ - 沈没船 - 上層",
+    "Identifier": "the-sunken-ship,-upper-deck",
+    "MapId": 21
+  },
+  {
+    "LocationId": 9,
+    "Name": "Throne Hall",
+    "JapaneseName": "拠点 - 玉座の間",
+    "Identifier": "throne-hall",
+    "MapId": 4
+  },
+  {
+    "LocationId": 31,
+    "Name": "Tourbillon Seabed",
+    "JapaneseName": "マルタ - 海底",
+    "Identifier": "tourbillon-seabed",
+    "MapId": 24
+  },
+  {
+    "LocationId": 8,
+    "Name": "Witherwood Castle",
+    "JapaneseName": "拠点 - 王城",
+    "Identifier": "witherwood-castle",
+    "MapId": 2
+  },
+  {
+    "LocationId": 18,
+    "Name": "Witherwood Castle - Atrium",
+    "JapaneseName": "拠点 - 上層",
+    "Identifier": "witherwood-castle-atrium",
+    "MapId": 2
+  },
+  {
+    "LocationId": 1,
+    "Name": "Witherwood Plains",
+    "JapaneseName": "カレキ - 平原",
+    "Identifier": "witherwood-plains",
+    "MapId": 19
+  }
+]

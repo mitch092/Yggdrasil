@@ -1,0 +1,33 @@
+@if (OnClick.HasDelegate)
+{
+    <button type="button" class="chip chip--link @Class" title="@($"Look up {Monster.Name}")" @onclick="() => OnClick.InvokeAsync(Monster)">
+        <MonsterSprite Monster="Monster" Px="Px" /><span class="chip__text">@Monster.Name</span>@ChildContent
+    </button>
+}
+else
+{
+    <span class="chip @Class"><MonsterSprite Monster="Monster" Px="Px" /><span class="chip__text">@Monster.Name</span>@ChildContent</span>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public Monster Monster { get; set; } = default!;
+
+    [Parameter]
+    public int Px { get; set; } = 26;
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    /// <summary>
+    /// With this set, the chip is a button.
+    /// </summary>
+    [Parameter]
+    public EventCallback<Monster> OnClick { get; set; }
+
+    /// <summary>
+    /// Something to show after the name, e.g. a count.
+    /// </summary>
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}

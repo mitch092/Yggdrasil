@@ -1,0 +1,163 @@
+@inherits StateComponent
+@inject ISnackbar Snackbar
+
+<section class="card">
+    <header class="card__head">
+        <h2 class="card__title">Target</h2>
+    </header>
+    <div class="card__body">
+        @if (State.Target is Monster target)
+        {
+            <div class="slot">
+                <button type="button" class="slot__main" title="Choose another target" @onclick="() => picker = PickerMode.PickOne">
+                    <MonsterSprite Monster="target" Px="56" />
+                    <span class="mon__text">
+                        <span class="mon__name mon__name--lg">@target.Name</span>
+                        <MonsterMeta Monster="target" />
+                    </span>
+                    <span class="slot__change">Change</span>
+                </button>
+                <MudTooltip Text="Clear the target">
+                    <MudIconButton Icon="@Icons.Material.Rounded.Close" OnClick="() => State.SetTarget(null)" aria-label="Clear the target" />
+                </MudTooltip>
+            </div>
+        }
+        else
+        {
+            <button type="button" class="slot slot--empty" @onclick="() => picker = PickerMode.PickOne">
+                <span class="slot__plus"><MudIcon Icon="@Icons.Material.Rounded.Add" /></span>
+                <span class="mon__text">
+                    <span class="slot__lead">Choose the monster you want</span>
+                    <span class="slot__hint">The plan shows the quickest way to get it</span>
+                </span>
+            </button>
+        }
+    </div>
+</section>
+
+<section class="card">
+    <header class="card__head">
+        <h2 class="card__title">Progress</h2>
+        <span class="card__aside">@(State.ProgressLevel + 1) of @locationCount</span>
+    </header>
+    <div class="card__body">
+        <label class="field__label" for="progress">Latest location you have unlocked</label>
+        <div class="select">
+            <select id="progress" value="@State.ProgressLevel" @onchange="OnProgressChanged">
+                @foreach (LocationGroup group in State.View.LocationGroups)
+                {
+                    if (group.Region != null)
+                    {
+                        <optgroup label="@group.Region">
+                            @foreach (Location location in group.Locations)
+                            {
+                                <option value="@location.ProgressLevel">@location.Name</option>
+                            }
+                        </optgroup>
+                    }
+                    else
+                    {
+                        foreach (Location location in group.Locations)
+                        {
+                            <option value="@location.ProgressLevel">@location.Name</option>
+                        }
+                    }
+                }
+            </select>
+            <MudIcon Icon="@Icons.Material.Rounded.ExpandMore" Class="select__chevron" />
+        </div>
+        <div class="meter" aria-hidden="true"><div class="meter__fill" style="@($"width:{(State.ProgressLevel + 1) * 100 / Math.Max(1, locationCount)}%")"></div></div>
+        <p class="field__hint">Plans only send you to places up to this one.</p>
+    </div>
+</section>
+
+<section class="card">
+    <header class="card__head">
+        <h2 class="card__title">Inventory</h2>
+        @if (State.Inventory.Count > 0)
+        {
+            <span class="card__aside">@(State.InventoryTotal == 1 ? "1 monster" : $"{State.InventoryTotal} monsters")</span>
+        }
+    </header>
+    <div class="card__body">
+        @if (State.Inventory.Count == 0)
+        {
+            <div class="empty">
+                <p>Add the monsters you already have. A plan uses them before it sends you out to scout.</p>
+                <button type="button" class="btn btn--primary" @onclick="() => picker = PickerMode.EditInventory">
+                    <MudIcon Icon="@Icons.Material.Rounded.Add" Size="Size.Small" />Add monsters
+                </button>
+            </div>
+        }
+        else
+        {
+            <ul class="inv">
+                @foreach ((Monster monster, int count) in Owned())
+                {
+                    <li class="inv__row" @key="monster.ID">
+                        <MonsterSprite Monster="monster" Px="44" />
+                        <span class="mon__text"><span class="mon__name">@monster.Name</span><MonsterMeta Monster="monster" /></span>
+                        <Stepper Count="count" Name="@monster.Name" RemoveAtOne="true" OnChange="delta => State.ChangeCount(monster, delta)" />
+                    </li>
+                }
+            </ul>
+            <div class="inv__actions">
+                <button type="button" class="btn btn--primary" @onclick="() => picker = PickerMode.EditInventory">
+                    <MudIcon Icon="@Icons.Material.Rounded.Add" Size="Size.Small" />Add monsters
+                </button>
+                <button type="button" class="btn btn--quiet" @onclick="ClearInventory">Clear all</button>
+            </div>
+        }
+    </div>
+</section>
+
+@if (picker is PickerMode mode)
+{
+    <MonsterPicker Mode="mode" Title="@(mode == PickerMode.PickOne ? "Choose your target" : "Your inventory")" Selected="State.Target" OnPick="OnTargetPicked" OnClose="() => picker = null" />
+}
+
+@code {
+    private PickerMode? picker;
+
+    private int locationCount => State.View.Data.Locations.Length;
+
+    private IEnumerable<(Monster Monster, int Count)> Owned() =>
+        State.Inventory
+            .Select(entry => (Monster: State.View.Monsters[entry.Key], Count: entry.Value))
+            .OrderBy(entry => entry.Monster.Name, StringComparer.Ordinal);
+
+    private void OnProgressChanged(ChangeEventArgs args)
+    {
+        if (int.TryParse(args.Value?.ToString(), out int level))
+        {
+            State.SetProgressLevel(level);
+        }
+    }
+
+    private void OnTargetPicked(Monster monster)
+    {
+        picker = null;
+        State.SetTarget(monster);
+    }
+
+    private void ClearInventory()
+    {
+        State.ClearInventory();
+        int undoCount = State.UndoCount;
+        Snackbar.Clear();
+        Snackbar.Add("Inventory cleared", Severity.Normal, options =>
+        {
+            options.Action = "Undo";
+            options.ActionColor = Color.Primary;
+            options.OnClick = _ =>
+            {
+                // Only if this is still the latest thing to undo.
+                if (State.UndoCount == undoCount)
+                {
+                    State.Undo();
+                }
+                return Task.CompletedTask;
+            };
+        });
+    }
+}

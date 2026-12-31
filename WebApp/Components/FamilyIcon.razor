@@ -1,0 +1,9 @@
+<span class="famicon famicon--@(Family.ToString().ToLowerInvariant())" title="@($"{GameView.FamilyName(Family)} family")"><img src="@GameView.FamilyIconUrl(Family)" width="@Px" height="@Px" alt="" /></span>
+
+@code {
+    [Parameter, EditorRequired]
+    public FamilyType Family { get; set; }
+
+    [Parameter]
+    public int Px { get; set; } = 14;
+}

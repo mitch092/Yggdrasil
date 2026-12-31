@@ -1,0 +1,35 @@
+@if (Ingredient is MonsterIngredient named)
+{
+    <MonsterChip Monster="named.Monster" OnClick="OnClick" Class="@(named.Monster == Highlight ? "chip--self" : null)" />
+}
+else if (Ingredient is FamilyIngredient family)
+{
+    <span class="chip chip--family">
+        <FamilyIcon Family="family.Family" Px="16" />
+        <span class="chip__text">Any @GameView.FamilyName(family.Family)</span>
+        @if (RankNote != null)
+        {
+            <span class="chip__note">@RankNote</span>
+        }
+    </span>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public RecipeIngredient Ingredient { get; set; } = default!;
+
+    /// <summary>
+    /// The Monster that the page is about, which is shown differently from the others.
+    /// </summary>
+    [Parameter]
+    public Monster? Highlight { get; set; }
+
+    /// <summary>
+    /// Which ranks a family ingredient takes, in words.
+    /// </summary>
+    [Parameter]
+    public string? RankNote { get; set; }
+
+    [Parameter]
+    public EventCallback<Monster> OnClick { get; set; }
+}

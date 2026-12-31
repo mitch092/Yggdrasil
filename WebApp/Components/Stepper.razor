@@ -1,0 +1,42 @@
+<span class="stepper">
+    @if (Count > 0)
+    {
+        <button type="button" class="stepper__btn" aria-label="@($"One {Name} fewer")" @onclick="() => OnChange.InvokeAsync(-1)">
+            @if (Count == 1 && RemoveAtOne)
+            {
+                <MudIcon Icon="@Icons.Material.Rounded.DeleteOutline" Size="Size.Small" />
+            }
+            else
+            {
+                <span aria-hidden="true">&minus;</span>
+            }
+        </button>
+        <span class="stepper__count">@Count</span>
+    }
+    <button type="button" class="stepper__btn stepper__btn--add" disabled="@(Count >= AppState.MaxCount)" aria-label="@($"One {Name} more")" @onclick="() => OnChange.InvokeAsync(1)">
+        <span aria-hidden="true">+</span>
+    </button>
+</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public int Count { get; set; }
+
+    /// <summary>
+    /// What is being counted, for screen readers.
+    /// </summary>
+    [Parameter, EditorRequired]
+    public string Name { get; set; } = "";
+
+    /// <summary>
+    /// Called with +1 or -1.
+    /// </summary>
+    [Parameter]
+    public EventCallback<int> OnChange { get; set; }
+
+    /// <summary>
+    /// True to show a bin instead of a minus when one is left, because taking it away removes the row.
+    /// </summary>
+    [Parameter]
+    public bool RemoveAtOne { get; set; }
+}

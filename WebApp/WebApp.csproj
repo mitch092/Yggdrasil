@@ -1,10 +1,22 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly">
 
+	<PropertyGroup>
+		<!-- The [JSExport] methods that the solver's web worker calls (SolverExports.cs) need generated interop code. -->
+		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+		<!-- The app has one language and shows no dates, so it does without the culture and time zone data, which are a large part of the download. -->
+		<InvariantGlobalization>true</InvariantGlobalization>
+		<BlazorEnableTimeZoneSupport>false</BlazorEnableTimeZoneSupport>
+	</PropertyGroup>
+
 	<ItemGroup>
 		<PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="11.0.1" />
 		<PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="11.0.1" PrivateAssets="all" />
 		<PackageReference Include="MudBlazor" Version="9.17.0" />
 		<PackageReference Include="PublishSPAforGitHubPages.Build" Version="3.0.3" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="..\Yggdrasil\Yggdrasil.csproj" />
 	</ItemGroup>
 
 </Project>

@@ -1,0 +1,174 @@
+using System;
+using System.Diagnostics;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+using Microsoft.JSInterop;
+using Yggdrasil.Main;
+using static Yggdrasil.Main.PlannerUtils;
+
+namespace WebApp.Services
+{
+    /// <summary>
+    /// Something for the engine to do.
+    /// </summary>
+    /// <param name="Version">The version of the player's input that this is for. See AppState.</param>
+    /// <param name="Game"></param>
+    /// <param name="ProgressLevel"></param>
+    /// <param name="Request">What to solve, or null to only get the Solver ready for the game and progress level.</param>
+    public sealed record SolveJob(long Version, Game Game, int ProgressLevel, PlanRequest? Request);
+
+    /// <summary>
+    /// News from the engine about a job.
+    /// </summary>
+    /// <param name="Version">The version of the job.</param>
+    /// <param name="Response">A plan, or null if there is none to report.</param>
+    /// <param name="IsFinal">True if the engine is done with the job. False if it goes on looking for a shorter plan.</param>
+    /// <param name="Error">What went wrong, if something did.</param>
+    public sealed record SolveUpdate(long Version, PlanResponse? Response, bool IsFinal, string? Error);
+
+    /// <summary>
+    /// Keeps the plan up to date with what the player enters.
+    ///
+    /// Every change is written to a channel that holds one job: a newer job replaces one that is still waiting, because only the latest input matters.
+    /// A single loop reads the channel, has the Solver work on the job, and reports what comes back.
+    ///
+    /// A job is solved in two stages (see SolverUtils.SolveWithLimit). The first has a small search limit: it answers quickly for every input,
+    /// and for nearly every input with a plan that is already proven to be the shortest. Where it is not, that plan is shown
+    /// while the second stage searches without a limit, for as long as the proof takes. The Solver starts over in the second stage,
+    /// which costs little: the first is a small part of the work of an input that needs both.
+    ///
+    /// (Measured on 2409 random requests with inventories of up to 150 kinds of monster: the first stage proves 99.4% of them,
+    /// and takes at most a tenth of a second natively. In the browser everything takes about nine times as long.)
+    ///
+    /// Between the stages the loop looks at the channel and drops the job if a newer one is waiting.
+    /// A stage that is still running some time after a newer job arrived is ended the hard way, by restarting the Solver's worker.
+    ///
+    /// Without a worker the Solver runs in the page, which stands still while it searches and cannot be interrupted.
+    /// So there only the first stage runs (see SolverClient.SearchLimitInPage), and a plan that it could not prove to be the shortest stays unproven.
+    /// </summary>
+    public sealed class PlannerEngine(SolverClient solver)
+    {
+        private static readonly long[] s_stageLimits = [SolverClient.SearchLimitInPage, long.MaxValue];
+
+        // How long a newer job waits for a running stage before that stage is ended.
+        private static readonly TimeSpan s_patience = TimeSpan.FromMilliseconds(900);
+
+        private readonly Channel<SolveJob> channel = Channel.CreateBounded<SolveJob>(new BoundedChannelOptions(1)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = true,
+            SingleWriter = true,
+        });
+
+        private bool started;
+        // The number of the stage that is running, counted over all jobs, or 0 if none is.
+        private long runningStage;
+        private long stagesStarted;
+
+        /// <summary>
+        /// Raised with every plan that the Solver returns, and when a job fails.
+        /// </summary>
+        public event Action<SolveUpdate>? Updated;
+
+        /// <summary>
+        /// Raised when Diagnostics has changed.
+        /// </summary>
+        public event Action? DiagnosticsChanged;
+
+        /// <summary>
+        /// A few numbers about the Solver, for the About panel.
+        /// </summary>
+        public EngineDiagnostics Diagnostics { get; private set; } = new(true, null, null, null, null, 0);
+
+        public void Submit(SolveJob job)
+        {
+            ArgumentNullException.ThrowIfNull(job);
+            if (!started)
+            {
+                started = true;
+                _ = RunAsync();
+            }
+            channel.Writer.TryWrite(job);
+            if (runningStage != 0)
+            {
+                _ = InterruptAsync(runningStage);
+            }
+        }
+
+        private async Task InterruptAsync(long stage)
+        {
+            await Task.Delay(s_patience);
+            if (runningStage == stage)
+            {
+                Diagnostics = Diagnostics with { Restarts = Diagnostics.Restarts + 1 };
+                await solver.StopAsync();
+            }
+        }
+
+        private async Task RunAsync()
+        {
+            await foreach (SolveJob job in channel.Reader.ReadAllAsync())
+            {
+                try
+                {
+                    // Not interrupted: it is the same work for whichever job comes next, and a restart would only repeat it.
+                    Stopwatch watch = Stopwatch.StartNew();
+                    int buildMs = await solver.PrepareAsync(job.Game, job.ProgressLevel);
+                    if (buildMs > 0 || Diagnostics.PrepareMs == null)
+                    {
+                        Diagnostics = Diagnostics with { UsesWorker = solver.UsesWorker, WorkerError = solver.WorkerError, PrepareMs = (int)watch.ElapsedMilliseconds, BuildMs = buildMs };
+                        DiagnosticsChanged?.Invoke();
+                    }
+                    if (job.Request == null)
+                    {
+                        continue;
+                    }
+
+                    watch.Restart();
+                    for (int stage = 0; channel.Reader.Count == 0; stage++)
+                    {
+                        long limit = s_stageLimits[stage];
+                        PlanResponse response;
+                        runningStage = ++stagesStarted;
+                        try
+                        {
+                            response = await solver.PlanAsync(job.Request with { SearchLimit = limit });
+                        }
+                        finally
+                        {
+                            runningStage = 0;
+                        }
+                        // In the page the Solver searches no further than SearchLimitInPage, so there a later stage would find nothing new.
+                        bool isFinal = response.IsShortest || stage == s_stageLimits.Length - 1 || (!solver.UsesWorker && limit >= SolverClient.SearchLimitInPage);
+                        Diagnostics = Diagnostics with { UsesWorker = solver.UsesWorker, WorkerError = solver.WorkerError, LastSolveMs = (int)watch.ElapsedMilliseconds };
+                        Updated?.Invoke(new SolveUpdate(job.Version, response, isFinal, null));
+                        if (isFinal)
+                        {
+                            break;
+                        }
+                    }
+                }
+                catch (SolverStoppedException)
+                {
+                    // A newer job is waiting, and it is next.
+                }
+                catch (Exception exception)
+                {
+                    // Whatever it was, the loop has to live: the next job may well work.
+                    Updated?.Invoke(new SolveUpdate(job.Version, null, true, exception.Message));
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// A few numbers about the Solver.
+    /// </summary>
+    /// <param name="UsesWorker">False if the Solver runs in the page because its worker could not be started.</param>
+    /// <param name="WorkerError">Why the worker could not be started.</param>
+    /// <param name="PrepareMs">How long the Solver took to get ready the last time it had something to build, including starting the worker.</param>
+    /// <param name="BuildMs">The part of that which was building the Solver's tables.</param>
+    /// <param name="LastSolveMs">How long the last answer took.</param>
+    /// <param name="Restarts">How often a running search was ended because the player changed something.</param>
+    public sealed record EngineDiagnostics(bool UsesWorker, string? WorkerError, int? PrepareMs, int? BuildMs, int? LastSolveMs, int Restarts);
+}

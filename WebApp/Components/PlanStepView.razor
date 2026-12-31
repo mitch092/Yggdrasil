@@ -1,0 +1,203 @@
+@inject AppState State
+
+@{
+    Monster monster = State.View.Monsters[Step.MonsterId];
+}
+<div class="step @(Expanded ? "step--next" : "step--later")">
+    <div class="step__main">
+        <button type="button" class="step__monster" title="@($"Look up {monster.Name}")" @onclick="() => OnLookUp.InvokeAsync(monster)">
+            <MonsterSprite Monster="monster" Px="@(Expanded ? 64 : 40)" />
+        </button>
+        <div class="step__text">
+            <span class="kind kind--@(Step.Kind.ToString().ToLowerInvariant())"><MudIcon Icon="@KindIcon" Size="Size.Small" />@KindLabel</span>
+            <div class="step__name">@monster.Name</div>
+            @if (Expanded)
+            {
+                <MonsterMeta Monster="monster" />
+            }
+        </div>
+    </div>
+    <div class="step__detail">
+        @switch (Step.Kind)
+        {
+            case StepKind.Synthesize:
+                var parts = Parts();
+                <div class="formula">
+                    @if (parts.Count == 4)
+                    {
+                        <span class="formula__pair">
+                            @Part(parts[0])<span class="op">+</span>@Part(parts[1])
+                        </span>
+                        <span class="op op--join">+</span>
+                        <span class="formula__pair">
+                            @Part(parts[2])<span class="op">+</span>@Part(parts[3])
+                        </span>
+                    }
+                    else
+                    {
+                        foreach (int position in Enumerable.Range(0, parts.Count))
+                        {
+                            if (position > 0)
+                            {
+                                <span class="op">+</span>
+                            }
+                            @Part(parts[position])
+                        }
+                    }
+                </div>
+                if (Step.MinPlusTotal > 0)
+                {
+                    <p class="step__note">The plus values of the two have to add up to +@Step.MinPlusTotal or more.</p>
+                }
+                break;
+
+            case StepKind.Scout:
+                ScoutSpot[] spots = State.View.Data.GetScoutSpots(monster, State.ProgressLevel).ToArray();
+                if (spots.Length == 0)
+                {
+                    <p class="step__note">Scout it in a place you have unlocked.</p>
+                }
+                else if (Expanded)
+                {
+                    <div class="spots">
+                        <div class="spots__label">Where to scout it</div>
+                        <ul class="spots__list">
+                            @foreach (ScoutSpot spot in spots.Take(showAllSpots ? spots.Length : SpotsShown))
+                            {
+                                <li class="spot">
+                                    <MudIcon Icon="@Icons.Material.Rounded.Place" Size="Size.Small" Class="spot__pin" />
+                                    <span class="spot__name">@spot.Location.Name</span>
+                                    @foreach (string note in State.View.Data.GetScoutNotes(spot))
+                                    {
+                                        <span class="note">@note</span>
+                                    }
+                                </li>
+                            }
+                        </ul>
+                        @if (spots.Length > SpotsShown)
+                        {
+                            <button type="button" class="link" @onclick="() => showAllSpots = !showAllSpots">
+                                @(showAllSpots ? "Show fewer places" : $"Show all {spots.Length} places")
+                            </button>
+                        }
+                    </div>
+                }
+                else
+                {
+                    <div class="step__where">
+                        <MudIcon Icon="@Icons.Material.Rounded.Place" Size="Size.Small" Class="spot__pin" />
+                        <span class="spot__name">@spots[0].Location.Name</span>
+                        @foreach (string note in State.View.Data.GetScoutNotes(spots[0]))
+                        {
+                            <span class="note">@note</span>
+                        }
+                        @if (spots.Length > 1)
+                        {
+                            <span class="step__more">+@(spots.Length - 1) more</span>
+                        }
+                    </div>
+                }
+                break;
+
+            case StepKind.Egg:
+                EggSource? egg = State.View.Data.MonsterIdToEggSource[monster.ID];
+                <EggNote Egg="egg" Compact="!Expanded" />
+                break;
+
+            default:
+                if (Expanded)
+                {
+                    <p class="step__note">It cannot be scouted, hatched or synthesized. Monsters like this come from outside the usual loop: a gift, an event or downloadable content.</p>
+                }
+                else
+                {
+                    <p class="step__note">Obtained in a special way</p>
+                }
+                break;
+        }
+    </div>
+</div>
+
+@code {
+    private const int SpotsShown = 4;
+
+    private bool showAllSpots;
+
+    [Parameter, EditorRequired]
+    public PlanStep Step { get; set; } = default!;
+
+    /// <summary>
+    /// True for the step that is next, which is shown with everything the player needs to do it.
+    /// </summary>
+    [Parameter]
+    public bool Expanded { get; set; }
+
+    /// <summary>
+    /// For a synthesis: which of Step.IngredientIds come out of the inventory, as opposed to out of an earlier step.
+    /// </summary>
+    [Parameter]
+    public bool[]? Owned { get; set; }
+
+    [Parameter]
+    public EventCallback<Monster> OnLookUp { get; set; }
+
+    private string KindLabel => Step.Kind switch
+    {
+        StepKind.Scout => "Scout",
+        StepKind.Egg => "Hatch",
+        StepKind.Synthesize => "Synthesize",
+        _ => "Special",
+    };
+
+    private string KindIcon => Step.Kind switch
+    {
+        StepKind.Scout => Icons.Material.Rounded.TravelExplore,
+        StepKind.Egg => Icons.Material.Rounded.Egg,
+        StepKind.Synthesize => Icons.Material.Rounded.MergeType,
+        _ => Icons.Material.Rounded.AutoAwesome,
+    };
+
+    private RenderFragment Part((Monster Monster, bool Owned) part) =>
+        @<MonsterChip Monster="part.Monster" OnClick="OnLookUp">
+            @if (part.Owned)
+            {
+                <span class="chip__tag" title="From your inventory">owned</span>
+            }
+        </MonsterChip>;
+
+    /// <summary>
+    /// The ingredients of a synthesis in the order to show them in, each with whether it comes out of the inventory.
+    /// The Solver sorts the four Monsters of a grandparent synthesis by ID. The recipe pairs them, two for each parent, and that is how they are shown.
+    /// </summary>
+    private List<(Monster Monster, bool Owned)> Parts()
+    {
+        Monster[] monsters = State.View.Monsters;
+        List<(int Id, bool Owned)> left = Step.IngredientIds.Select((id, i) => (id, Owned != null && i < Owned.Length && Owned[i])).ToList();
+        List<int> order = Step.IngredientIds.ToList();
+        if (order.Count == 4)
+        {
+            int[] sorted = order.Order().ToArray();
+            foreach (Recipe recipe in State.View.Data.ResultMonsterIdToRecipes[Step.MonsterId])
+            {
+                int[] named = recipe.Ingredients.OfType<MonsterIngredient>().Select(ingredient => ingredient.Monster.ID).ToArray();
+                if (named.Length == 4 && named.Order().SequenceEqual(sorted))
+                {
+                    order = named.ToList();
+                    break;
+                }
+            }
+        }
+
+        List<(Monster Monster, bool Owned)> parts = [];
+        foreach (int id in order)
+        {
+            int at = left.FindIndex(entry => entry.Id == id);
+            parts.Add((monsters[id], at >= 0 && left[at].Owned));
+            if (at >= 0)
+            {
+                left.RemoveAt(at);
+            }
+        }
+        return parts;
+    }
+}

@@ -1,0 +1,58 @@
+@implements IDisposable
+@inject Browser Browser
+
+@* A panel over the page: a window in the middle of a large screen, and the whole screen on a phone.
+   It is drawn in MainLayout, not where this component stands. One sheet is open at a time. *@
+<SectionContent SectionName="@SectionName">
+    <div class="sheet-layer" @onkeydown="OnKeyDown">
+        <div class="sheet-backdrop" @onclick="OnClose"></div>
+        <div class="sheet @Class" role="dialog" aria-modal="true" aria-label="@Title" tabindex="-1" @ref="panel">
+            <header class="sheet__head">
+                <h2 class="sheet__title">@Title</h2>
+                <MudIconButton Icon="@Icons.Material.Rounded.Close" OnClick="OnClose" aria-label="Close" />
+            </header>
+            @ChildContent
+        </div>
+    </div>
+</SectionContent>
+
+@code {
+    /// <summary>
+    /// The name of the section of MainLayout in which sheets are drawn.
+    /// </summary>
+    public const string SectionName = "sheets";
+
+    private ElementReference panel;
+    private bool opened;
+
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = "";
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    [Parameter]
+    public EventCallback OnClose { get; set; }
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (firstRender)
+        {
+            opened = true;
+            Browser.OpenSheet(panel);
+        }
+    }
+
+    private Task OnKeyDown(KeyboardEventArgs args) => args.Key == "Escape" ? OnClose.InvokeAsync() : Task.CompletedTask;
+
+    public void Dispose()
+    {
+        if (opened)
+        {
+            Browser.CloseSheet();
+        }
+    }
+}

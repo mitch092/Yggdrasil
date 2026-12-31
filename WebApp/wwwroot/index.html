@@ -3,30 +3,75 @@
 
 <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>WebApp</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="description" content="Synthesis planner for Dragon Quest Monsters: The Dark Prince and The Withered World. Enter the monsters you have and the one you want, and get the shortest list of scouting and synthesis steps." />
+    <meta name="theme-color" content="#ffffff" />
+    <title>Yggdrasil – synthesis planner</title>
     <base href="/" />
+    <script>
+        // The theme is set before anything is drawn, so that the page does not flash in the wrong one: the player's choice, or else what the device prefers.
+        (function () {
+            var theme = null;
+            try { theme = window.localStorage.getItem('yggdrasil.theme'); } catch (e) { }
+            if (theme !== 'dark' && theme !== 'light') {
+                theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+            }
+            document.documentElement.dataset.theme = theme;
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta && theme === 'dark') { meta.setAttribute('content', '#12161c'); }
+        })();
+    </script>
     <link rel="preload" id="webassembly" />
-    <link rel="stylesheet" href="css/app.css" />
-    <link href="https://fonts.googleapis.com/css2?family=Roboto:ital,wght@0,100..900;1,100..900&display=swap" rel="stylesheet" />
+    <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
+    <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+    <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+    <link rel="manifest" href="manifest.webmanifest" />
     <link href="_content/MudBlazor/MudBlazor.min.css" rel="stylesheet" />
+    <link rel="stylesheet" href="css/app.css" />
     <script type="importmap"></script>
 </head>
 
 <body>
     <div id="app">
-        <svg class="loading-progress">
-            <circle r="40%" cx="50%" cy="50%" />
-            <circle r="40%" cx="50%" cy="50%" />
-        </svg>
-        <div class="loading-progress-text"></div>
+        <div class="boot">
+            <svg class="boot__logo" viewBox="0 0 32 32" aria-hidden="true">
+                <rect width="32" height="32" rx="8" fill="#0f9d75" />
+                <circle cx="16" cy="13" r="8.5" fill="#fff" />
+                <rect x="14.4" y="17" width="3.2" height="10.5" rx="1.6" fill="#fff" />
+                <path d="M16 21.5V14.2M16 16.6l-3.6-4M16 14.6l3.6-4" fill="none" stroke="#0d8a69" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <div class="boot__name">Yggdrasil</div>
+            <div class="boot__bar"><div class="boot__fill"></div></div>
+            <div class="boot__text" id="boot-text">Loading the planner</div>
+            <div class="boot__fail" id="boot-fail" hidden>
+                <p>The planner could not be loaded. Check your connection, then try again.</p>
+                <a class="btn btn--primary" href=".">Reload</a>
+            </div>
+        </div>
     </div>
 
     <div id="blazor-error-ui">
-        An unhandled error has occurred.
+        Something went wrong.
         <a href="." class="reload">Reload</a>
         <span class="dismiss">🗙</span>
     </div>
+    <script>
+        // If the app cannot start (a file did not load, or the browser is too old), say so in place of a loading bar that never ends.
+        // Once the app is on the page these elements are gone, and this does nothing.
+        (function () {
+            function failed() {
+                var fail = document.getElementById('boot-fail');
+                var text = document.getElementById('boot-text');
+                if (fail && text) {
+                    fail.hidden = false;
+                    text.hidden = true;
+                }
+            }
+            window.addEventListener('unhandledrejection', failed);
+            window.addEventListener('error', failed, true);
+        })();
+    </script>
+    <script src="js/app.js"></script>
     <script src="_framework/blazor.webassembly#[.{fingerprint}].js"></script>
     <script src="_content/MudBlazor/MudBlazor.min.js"></script>
 </body>

@@ -1,0 +1,131 @@
+@inherits StateComponent
+@inject Browser Browser
+
+<Sheet Title="@Title" Class="sheet--picker" OnClose="OnClose">
+    @* A form, so that Enter and the search key of a phone's keyboard both arrive as one event, after the key has been dealt with:
+       a sheet that closed on the key going down would hand the rest of the key press to the button that opened it, which would open it again. *@
+    <form class="search" role="search" @onsubmit="OnSearchSubmit">
+        <MudIcon Icon="@Icons.Material.Rounded.Search" Class="search__icon" />
+        <input class="search__input" type="search" placeholder="Search by name or number" value="@query" data-autofocus
+               autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search" aria-label="Search monsters"
+               @oninput="OnInput" />
+    </form>
+    <div class="families" role="group" aria-label="Filter by family">
+        <button type="button" class="fam" aria-pressed="@Pressed(family == null)" @onclick="() => SetFamily(null)">All</button>
+        @foreach (FamilyType option in State.View.Families)
+        {
+            <button type="button" class="fam" aria-pressed="@Pressed(family == option)" @onclick="() => SetFamily(option)">
+                <FamilyIcon Family="option" /><span>@GameView.FamilyName(option)</span>
+            </button>
+        }
+    </div>
+    <div class="pick-list" @ref="list">
+        @if (results.Count == 0)
+        {
+            <div class="empty">
+                <p>No monster matches “@query”@(family is FamilyType chosen ? $" in the {GameView.FamilyName(chosen)} family" : "").</p>
+            </div>
+        }
+        else
+        {
+            <Virtualize Items="results" Context="monster" ItemSize="60" OverscanCount="6">
+                @if (Mode == PickerMode.PickOne)
+                {
+                    <button type="button" class="pick-row pick-row--button @(monster == Selected ? "is-selected" : null)" @key="monster.ID" @onclick="() => OnPick.InvokeAsync(monster)">
+                        <MonsterSprite Monster="monster" Px="44" />
+                        <span class="mon__text"><span class="mon__name">@monster.Name</span><MonsterMeta Monster="monster" /></span>
+                        @if (State.GetCount(monster) is > 0 and int owned)
+                        {
+                            <span class="owned">@owned owned</span>
+                        }
+                        @if (monster == Selected)
+                        {
+                            <MudIcon Icon="@Icons.Material.Rounded.Check" Color="Color.Primary" />
+                        }
+                    </button>
+                }
+                else
+                {
+                    <div class="pick-row @(State.GetCount(monster) > 0 ? "is-owned" : null)" @key="monster.ID">
+                        <MonsterSprite Monster="monster" Px="44" />
+                        <span class="mon__text"><span class="mon__name">@monster.Name</span><MonsterMeta Monster="monster" /></span>
+                        <Stepper Count="State.GetCount(monster)" Name="@monster.Name" OnChange="delta => State.ChangeCount(monster, delta)" />
+                    </div>
+                }
+            </Virtualize>
+        }
+    </div>
+    @if (Mode == PickerMode.EditInventory)
+    {
+        <footer class="sheet__foot">
+            <span class="sheet__status">@(State.InventoryTotal == 1 ? "1 monster" : $"{State.InventoryTotal} monsters") in your inventory</span>
+            <button type="button" class="btn btn--primary" @onclick="OnClose">Done</button>
+        </footer>
+    }
+</Sheet>
+
+@code {
+    private ElementReference list;
+    private string query = "";
+    private FamilyType? family;
+    private List<Monster> results = [];
+
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = "";
+
+    [Parameter]
+    public PickerMode Mode { get; set; }
+
+    /// <summary>
+    /// The Monster that is picked at the moment, which gets a check mark.
+    /// </summary>
+    [Parameter]
+    public Monster? Selected { get; set; }
+
+    /// <summary>
+    /// Called with the Monster that was picked, in PickerMode.PickOne.
+    /// </summary>
+    [Parameter]
+    public EventCallback<Monster> OnPick { get; set; }
+
+    [Parameter]
+    public EventCallback OnClose { get; set; }
+
+    protected override void OnInitialized()
+    {
+        base.OnInitialized();
+        results = State.View.Search(query, family);
+    }
+
+    private static string Pressed(bool pressed) => pressed ? "true" : "false";
+
+    private void OnInput(ChangeEventArgs args) => Search(args.Value?.ToString() ?? "", family);
+
+    private void SetFamily(FamilyType? option) => Search(query, option);
+
+    private void Search(string text, FamilyType? option)
+    {
+        query = text;
+        family = option;
+        results = State.View.Search(query, family);
+        Browser.ScrollToTop(list);
+    }
+
+    private async Task OnSearchSubmit()
+    {
+        // Enter takes the best match.
+        if (results.Count == 0 || query.Length == 0)
+        {
+            return;
+        }
+        if (Mode == PickerMode.PickOne)
+        {
+            await OnPick.InvokeAsync(results[0]);
+        }
+        else
+        {
+            State.ChangeCount(results[0], 1);
+            Search("", family);
+        }
+    }
+}

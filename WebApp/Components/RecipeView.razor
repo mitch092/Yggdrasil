@@ -1,0 +1,88 @@
+@* One recipe on a line: [result =] ingredient + ingredient, with the ranks that a family ingredient takes. *@
+<div class="recipe__row">
+    @if (ShowResult)
+    {
+        <MonsterChip Monster="Recipe.Result" OnClick="OnLookUp" Class="chip--result" Px="32" />
+        <span class="op">=</span>
+    }
+    <span class="formula">
+        @if (Recipe.Ingredients.Count == 4)
+        {
+            <span class="formula__pair">
+                @Part(0)<span class="op">+</span>@Part(1)
+            </span>
+            <span class="op op--join">+</span>
+            <span class="formula__pair">
+                @Part(2)<span class="op">+</span>@Part(3)
+            </span>
+        }
+        else
+        {
+            @Part(0)<span class="op">+</span>@Part(1)
+        }
+    </span>
+    @if (Recipe.MinPlusTotal > 0)
+    {
+        <span class="note note--gold" title="The plus values of the two parents have to add up to this. The planner leaves such recipes out.">needs +@Recipe.MinPlusTotal in total</span>
+    }
+</div>
+@if (Hint() is string hint)
+{
+    <div class="recipe__hint">@hint</div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public Recipe Recipe { get; set; } = default!;
+
+    /// <summary>
+    /// The Monster that the page is about.
+    /// </summary>
+    [Parameter]
+    public Monster? Subject { get; set; }
+
+    /// <summary>
+    /// True to start the line with what the recipe makes.
+    /// </summary>
+    [Parameter]
+    public bool ShowResult { get; set; }
+
+    [Parameter]
+    public EventCallback<Monster> OnLookUp { get; set; }
+
+    private RenderFragment Part(int index) =>
+        @<IngredientChip Ingredient="Recipe.Ingredients[index]" Highlight="Subject" RankNote="@RankNote(index)" OnClick="OnLookUp" />;
+
+    /// <summary>
+    /// Which ranks a family ingredient takes. These are the rules by which the planner turns a recipe into pairs of Monsters (see SolverIndexUtils.CreateSolverIndex):
+    /// next to a named Monster, a family member can have at most that Monster's rank; of two family members, one has the recipe's rank and the other at most that.
+    /// </summary>
+    private string? RankNote(int index)
+    {
+        if (Recipe.Ingredients.Count != 2 || Recipe.Ingredients[index] is not FamilyIngredient family)
+        {
+            return null;
+        }
+        if (Recipe.Ingredients[1 - index] is MonsterIngredient named)
+        {
+            RankType highest = MinRank(named.Monster.Rank, family.Rank);
+            return highest >= RankType.X ? null : highest == RankType.G ? "rank G" : $"rank {highest} or lower";
+        }
+        if (Recipe.Ingredients[1 - index] is FamilyIngredient other)
+        {
+            RankType rank = MinRank(family.Rank, other.Rank);
+            return rank >= RankType.Any ? null : rank == RankType.G ? "rank G" : $"up to rank {rank}";
+        }
+        return null;
+    }
+
+    private string? Hint()
+    {
+        if (Recipe.Ingredients.Count == 2 && Recipe.Ingredients[0] is FamilyIngredient first && Recipe.Ingredients[1] is FamilyIngredient second)
+        {
+            RankType rank = MinRank(first.Rank, second.Rank);
+            return rank is RankType.Any or RankType.G ? null : $"At least one of the two has to be rank {rank}.";
+        }
+        return null;
+    }
+}

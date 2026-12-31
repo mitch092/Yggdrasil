@@ -1,0 +1,6 @@
+<span class="rank rank--@(Rank.ToString().ToLowerInvariant())" title="@($"Rank {Rank}")">@Rank</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public RankType Rank { get; set; }
+}

@@ -1,0 +1,192 @@
+[
+  {
+    "location": "The Parchland",
+    "unlock_order": 1,
+    "region": "Witherwood"
+  },
+  {
+    "location": "Witherwood Plains",
+    "unlock_order": 2,
+    "region": "Witherwood"
+  },
+  {
+    "location": "The Spelunk",
+    "unlock_order": 3,
+    "region": "Witherwood"
+  },
+  {
+    "location": "The Sogswamp",
+    "unlock_order": 4,
+    "region": "Witherwood"
+  },
+  {
+    "location": "Shrine of Serenity, Interior",
+    "unlock_order": 5,
+    "region": "Witherwood"
+  },
+  {
+    "location": "Soleil Sands",
+    "unlock_order": 6,
+    "region": "Pays de l'Oseille"
+  },
+  {
+    "location": "Tourbillon Seabed",
+    "unlock_order": 7,
+    "region": "Pays de l'Oseille"
+  },
+  {
+    "location": "The Sunken Ship, Lower Deck",
+    "unlock_order": 8,
+    "region": "Pays de l'Oseille"
+  },
+  {
+    "location": "The Sunken Ship, Upper Deck",
+    "unlock_order": 9,
+    "region": "Pays de l'Oseille"
+  },
+  {
+    "location": "Grave Grove",
+    "unlock_order": 10,
+    "region": "Taiboku"
+  },
+  {
+    "location": "Shiden's Terraces",
+    "unlock_order": 11,
+    "region": "Taiboku"
+  },
+  {
+    "location": "Memory Hall Gardens",
+    "unlock_order": 12,
+    "region": "Taiboku"
+  },
+  {
+    "location": "Memory Hall, Level 1",
+    "unlock_order": 13,
+    "region": "Taiboku"
+  },
+  {
+    "location": "Memory Hall, Basement",
+    "unlock_order": 14,
+    "region": "Taiboku"
+  },
+  {
+    "location": "Jokull Glacier",
+    "unlock_order": 15,
+    "region": "Morkenheim"
+  },
+  {
+    "location": "Klakatorf Icefield",
+    "unlock_order": 16,
+    "region": "Morkenheim"
+  },
+  {
+    "location": "Mount Snorfjall",
+    "unlock_order": 17,
+    "region": "Morkenheim"
+  },
+  {
+    "location": "Doomboog, Level 1",
+    "unlock_order": 18,
+    "region": "Morkenheim"
+  },
+  {
+    "location": "Doomboog, Level 2",
+    "unlock_order": 19,
+    "region": "Morkenheim"
+  },
+  {
+    "location": "Doomboog, Level 3",
+    "unlock_order": 20,
+    "region": "Morkenheim"
+  },
+  {
+    "location": "The Growing Plains",
+    "unlock_order": 21,
+    "region": "Lushland"
+  },
+  {
+    "location": "Fruit Platteau",
+    "unlock_order": 22,
+    "region": "Lushland"
+  },
+  {
+    "location": "Lake Nectarine",
+    "unlock_order": 23,
+    "region": "Lushland"
+  },
+  {
+    "location": "Pineapple Palace, Lower Ring",
+    "unlock_order": 24,
+    "region": "Lushland"
+  },
+  {
+    "location": "Pineapple Palace, Upper Ring",
+    "unlock_order": 25,
+    "region": "Lushland"
+  },
+  {
+    "location": "The Cornucopion, Basement",
+    "unlock_order": 26,
+    "region": "Lushland"
+  },
+  {
+    "location": "The Cornucopion, Level 1",
+    "unlock_order": 27,
+    "region": "Lushland"
+  },
+  {
+    "location": "The Cornucopion, Level 2",
+    "unlock_order": 28,
+    "region": "Lushland"
+  },
+  {
+    "location": "Lament's Roost, Level 2",
+    "unlock_order": 29,
+    "region": "Lament's Roost"
+  },
+  {
+    "location": "Lament's Roost, Level 3",
+    "unlock_order": 30,
+    "region": "Lament's Roost"
+  },
+  {
+    "location": "Lament's Roost, Level 5",
+    "unlock_order": 31,
+    "region": "Lament's Roost"
+  },
+  {
+    "location": "Lament's Roost, Level 6",
+    "unlock_order": 32,
+    "region": "Lament's Roost"
+  },
+  {
+    "location": "Lament's Roost, Level 8",
+    "unlock_order": 33,
+    "region": "Lament's Roost"
+  },
+  {
+    "location": "Lament's Roost, Level 10",
+    "unlock_order": 34,
+    "region": "Lament's Roost"
+  },
+  {
+    "location": "Lament's Roost, Level 11",
+    "unlock_order": 35,
+    "region": "Lament's Roost"
+  },
+  {
+    "location": "Lament's Roost, Level 12",
+    "unlock_order": 36,
+    "region": "Lament's Roost"
+  },
+  {
+    "location": "Lament's Roost, Level 14",
+    "unlock_order": 37,
+    "region": "Lament's Roost"
+  },
+  {
+    "location": "Lament's Roost, Level 15",
+    "unlock_order": 38,
+    "region": "Lament's Roost"
+  }
+]

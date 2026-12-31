@@ -1,7 +1,131 @@
 ﻿@page "/"
+@inherits StateComponent
 
-<PageTitle>Home</PageTitle>
+<PageTitle>Yggdrasil – @GameUtils.GetShortName(State.Game) synthesis planner</PageTitle>
 
-<h1>Hello, world!</h1>
+<div class="app">
+    <header class="topbar">
+        <div class="topbar__inner">
+            <a class="brand" href="." aria-label="Yggdrasil, synthesis planner">
+                <svg class="brand__logo" viewBox="0 0 32 32" aria-hidden="true">
+                    <rect width="32" height="32" rx="8" fill="var(--logo)" />
+                    <circle cx="16" cy="13" r="8.5" fill="#fff" />
+                    <rect x="14.4" y="17" width="3.2" height="10.5" rx="1.6" fill="#fff" />
+                    <path d="M16 21.5V14.2M16 16.6l-3.6-4M16 14.6l3.6-4" fill="none" stroke="var(--logo)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span class="brand__name">Yggdrasil</span>
+            </a>
+            <nav class="toptabs" aria-label="Sections">
+                <button type="button" class="toptab" aria-current="@Current(State.Tab != AppTab.Recipes)" @onclick="() => Go(AppTab.Setup)">Planner</button>
+                <button type="button" class="toptab" aria-current="@Current(State.Tab == AppTab.Recipes)" @onclick="() => Go(AppTab.Recipes)">Recipes</button>
+            </nav>
+            <div class="topbar__space"></div>
+            <div class="seg" role="group" aria-label="Game">
+                @foreach (Game game in GameUtils.AllGames)
+                {
+                    <button type="button" class="seg__btn" aria-pressed="@(State.Game == game ? "true" : "false")" title="@($"Dragon Quest Monsters: {GameUtils.GetTitle(game)}")" @onclick="() => State.SetGame(game)">
+                        @GameUtils.GetShortName(game)
+                    </button>
+                }
+            </div>
+            <MudTooltip Text="@(State.IsDarkMode ? "Switch to the light theme" : "Switch to the dark theme")">
+                <MudIconButton Icon="@(State.IsDarkMode ? Icons.Material.Rounded.LightMode : Icons.Material.Rounded.DarkMode)" OnClick="State.ToggleDarkMode" aria-label="Switch between the light and the dark theme" />
+            </MudTooltip>
+            <MudTooltip Text="About">
+                <MudIconButton Icon="@Icons.Material.Outlined.Info" OnClick="() => about = true" aria-label="About" />
+            </MudTooltip>
+        </div>
+    </header>
 
-Welcome to your new app.
+    <main class="content" data-tab="@State.Tab.ToString().ToLowerInvariant()">
+        <div class="panel panel--setup"><SetupPanel /></div>
+        <div class="panel panel--plan"><PlanPanel /></div>
+        <div class="panel panel--recipes"><RecipesPanel /></div>
+    </main>
+
+    <nav class="bottomnav" aria-label="Sections">
+        <button type="button" class="bottomnav__btn" aria-current="@Current(State.Tab == AppTab.Setup)" @onclick="() => Go(AppTab.Setup)">
+            <span class="bottomnav__icon"><MudIcon Icon="@Icons.Material.Rounded.Tune" /></span>
+            <span>Setup</span>
+        </button>
+        <button type="button" class="bottomnav__btn" aria-current="@Current(State.Tab == AppTab.Plan)" @onclick="() => Go(AppTab.Plan)">
+            <span class="bottomnav__icon">
+                <MudIcon Icon="@Icons.Material.Rounded.Route" />
+                @if (State.Target != null && State.Plan is { Steps.Count: > 0 } plan)
+                {
+                    <span class="bottomnav__badge @(State.IsSearching || !State.IsPlanCurrent ? "is-busy" : null)">@plan.Steps.Count</span>
+                }
+            </span>
+            <span>Plan</span>
+        </button>
+        <button type="button" class="bottomnav__btn" aria-current="@Current(State.Tab == AppTab.Recipes)" @onclick="() => Go(AppTab.Recipes)">
+            <span class="bottomnav__icon"><MudIcon Icon="@Icons.Material.Rounded.MenuBook" /></span>
+            <span>Recipes</span>
+        </button>
+    </nav>
+</div>
+
+@if (about)
+{
+    <Sheet Title="About Yggdrasil" Class="sheet--about" OnClose="() => about = false">
+        <div class="sheet__body prose">
+            <p>
+                Yggdrasil plans monster synthesis for <strong>Dragon Quest Monsters: The Dark Prince</strong> (DQM3) and
+                <strong>Dragon Quest Monsters: The Withered World</strong> (DQM4). Tell it which monsters you have, how far you are and which monster you want,
+                and it gives you the shortest list of scouting, hatching and synthesis steps that gets you there.
+            </p>
+            <h3>How the plan is made</h3>
+            <p>
+                A plan is the fewest steps possible, not just a short one: the planner keeps searching until it has proven that nothing shorter exists.
+                Syntheses are placed as early in the list as they can be, so that you never carry monsters around that could already have been combined.
+                Everything runs in your browser. What you enter is saved on this device only.
+            </p>
+            <h3>What it does not know</h3>
+            <ul>
+                <li>Recipes that need the parents' plus values to reach a total are shown in the recipe book, but plans do not use them.</li>
+                <li>For The Withered World, the order in which locations unlock is partly worked out from the game's map numbering and may be off for a few places.</li>
+                <li>Only scouting, eggs and synthesis are planned. Other ways to get monsters are not.</li>
+            </ul>
+            <h3>Credits</h3>
+            <p>
+                Game data and monster portraits come from <a href="https://github.com/MetalKid/Databases" target="_blank" rel="noopener">MetalKid's Databases</a>,
+                which also powers the databases at <a href="https://dev.metalkid.info/" target="_blank" rel="noopener">metalkid.info</a>. Thank you, MetalKid.
+            </p>
+            <p class="quiet">
+                This is an unofficial fan project. Dragon Quest, Dragon Quest Monsters and all monsters and artwork are the property of Square Enix and its licensors.
+                It is not affiliated with or endorsed by them.
+            </p>
+            <p class="diagnostics">
+                @DiagnosticsText()
+            </p>
+        </div>
+    </Sheet>
+}
+
+@code {
+    private bool about;
+
+    [Inject]
+    private Browser Browser { get; set; } = default!;
+
+    private static string? Current(bool current) => current ? "page" : null;
+
+    private void Go(AppTab tab)
+    {
+        if (tab != State.Tab)
+        {
+            State.SetTab(tab);
+            Browser.ScrollToTop();
+        }
+    }
+
+    private string DiagnosticsText()
+    {
+        EngineDiagnostics diagnostics = State.Diagnostics;
+        string where = diagnostics.UsesWorker ? "Solver: background worker" : "Solver: in the page (no background worker available)";
+        string ready = diagnostics.PrepareMs is int prepare ? $" · ready in {prepare} ms (tables {diagnostics.BuildMs} ms)" : " · starting";
+        string last = diagnostics.LastSolveMs is int solve ? $" · last plan {solve} ms" : "";
+        string restarts = diagnostics.Restarts > 0 ? $" · {diagnostics.Restarts} restarts" : "";
+        return where + ready + last + restarts;
+    }
+}
