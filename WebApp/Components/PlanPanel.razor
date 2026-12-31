@@ -43,20 +43,24 @@
                 </div>
             </div>
         }
-        else if (plan == null || (plan.Steps.Count == 0 && !State.IsPlanCurrent))
+        else if (plan == null || (plan.Steps.Count == 0 && State.IsLate))
         {
-            <div class="working">
-                <MudProgressCircular Indeterminate="true" Size="Size.Small" Color="Color.Primary" />
-                <span>Working out the shortest plan…</span>
-            </div>
+            // No plan to show while the planner works. For the first moment nothing says so: the plan is nearly always there before anyone could read it.
+            @if (State.IsLate)
+            {
+                <div class="working">
+                    <MudProgressCircular Indeterminate="true" Size="Size.Small" Color="Color.Primary" />
+                    <span>Working out the shortest plan…</span>
+                </div>
+            }
         }
         else if (plan.Steps.Count == 0 && plan.TargetOwned)
         {
             <div class="notice notice--ok">
-                <MudIcon Icon="@(State.StepsDone > 0 ? Icons.Material.Rounded.Celebration : Icons.Material.Rounded.CheckCircle)" />
+                <MudIcon Icon="@(plan.StepsDone > 0 ? Icons.Material.Rounded.Celebration : Icons.Material.Rounded.CheckCircle)" />
                 <div>
-                    <h3 class="notice__title">@(State.StepsDone > 0 ? $"{target.Name} is yours" : $"You already have {target.Name}")</h3>
-                    <p>@(State.StepsDone > 0 ? "That was the last step of the plan." : "It is in your inventory, so there is nothing left to do.")</p>
+                    <h3 class="notice__title">@(plan.StepsDone > 0 ? $"{target.Name} is yours" : $"You already have {target.Name}")</h3>
+                    <p>@(plan.StepsDone > 0 ? "That was the last step of the plan." : "It is in your inventory, so there is nothing left to do.")</p>
                     <button type="button" class="btn btn--primary" @onclick="() => picking = true">Choose the next target</button>
                 </div>
             </div>
@@ -82,11 +86,12 @@
         }
         else
         {
-            int total = State.StepsDone + plan.Steps.Count;
+            int total = plan.StepsDone + plan.Steps.Count;
             <div class="plan__status">
                 <div class="plan__count"><strong>@plan.Steps.Count</strong> @(plan.Steps.Count == 1 ? "step" : "steps") to go</div>
-                @if (!State.IsPlanCurrent)
+                @if (State.IsLate)
                 {
+                    // This is still the plan from before the last change, and the planner is taking its time over the new one.
                     <span class="status status--busy"><MudProgressCircular Indeterminate="true" Size="Size.Small" Class="status__spin" />Updating…</span>
                 }
                 else if (plan.IsShortest)
@@ -108,10 +113,10 @@
                     </MudTooltip>
                 }
             </div>
-            @if (State.StepsDone > 0)
+            @if (plan.StepsDone > 0)
             {
-                <div class="meter meter--plan" role="progressbar" aria-valuemin="0" aria-valuemax="@total" aria-valuenow="@State.StepsDone" aria-label="Steps done">
-                    <div class="meter__fill" style="@($"width:{State.StepsDone * 100 / total}%")"></div>
+                <div class="meter meter--plan" role="progressbar" aria-valuemin="0" aria-valuemax="@total" aria-valuenow="@plan.StepsDone" aria-label="Steps done">
+                    <div class="meter__fill" style="@($"width:{plan.StepsDone * 100 / total}%")"></div>
                 </div>
             }
             <div class="facts">
@@ -158,11 +163,11 @@
 
             <div class="next">
                 <div class="next__label">
-                    <span>@(State.StepsDone == 0 ? "Start here" : "Next")</span>
-                    <span class="next__of">Step @(State.StepsDone + 1) of @total</span>
+                    <span>@(plan.StepsDone == 0 ? "Start here" : "Next")</span>
+                    <span class="next__of">Step @(plan.StepsDone + 1) of @total</span>
                 </div>
                 <PlanStepView @key="(plan.Steps[0], plan.Steps.Count)" Step="plan.Steps[0]" Expanded="true" Owned="owned[0]" OnLookUp="LookUp" />
-                <button type="button" class="btn btn--primary btn--large btn--block" disabled="@(!State.IsPlanCurrent)" @onclick="Done">
+                <button type="button" class="btn btn--primary btn--large btn--block" disabled="@State.IsLate" @onclick="Done">
                     <MudIcon Icon="@Icons.Material.Rounded.Check" Size="Size.Small" />Done
                 </button>
             </div>
@@ -177,7 +182,7 @@
                         @foreach (int index in Enumerable.Range(1, listed))
                         {
                             <li class="steps__item" @key="index">
-                                <span class="steps__num">@(State.StepsDone + index + 1)</span>
+                                <span class="steps__num">@(plan.StepsDone + index + 1)</span>
                                 <PlanStepView Step="plan.Steps[index]" Owned="owned[index]" OnLookUp="LookUp" />
                             </li>
                         }
@@ -301,9 +306,7 @@
 
     private void Done()
     {
-        int before = State.StepsDone;
-        State.CompleteNextStep();
-        if (State.StepsDone == before || State.UndoDescription is not string description)
+        if (!State.CompleteNextStep() || State.UndoDescription is not string description)
         {
             return;
         }

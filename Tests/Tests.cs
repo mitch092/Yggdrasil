@@ -363,6 +363,7 @@ namespace Tests
         /// <summary>
         /// A plan as the web app gets it: json in, json out. Doing its steps one by one must end with the target in the inventory,
         /// and after every step the plan for what is left must be exactly one step shorter.
+        /// The web app passes that length along when it asks for the plan after a step, which must not change the answer.
         /// </summary>
         [TestMethod]
         [DataRow(Game.Dqm3, "King Slime", 3)]
@@ -374,15 +375,18 @@ namespace Tests
             Monster target = gameData.MonsterNameToMonster[targetName];
             Dictionary<int, int> inventory = new() { [gameData.MonsterNameToMonster["Slime"].ID] = 2, [gameData.MonsterNameToMonster["Dracky"].ID] = 1 };
 
-            PlanResponse Solve(Dictionary<int, int> owned)
+            PlanResponse Solve(Dictionary<int, int> owned, int knownLength = SolverUtils.UnknownLength)
             {
-                PlanRequest request = new(game, progressLevel, target.ID, owned.Keys.ToArray(), owned.Values.ToArray(), long.MaxValue);
+                PlanRequest request = new(game, progressLevel, target.ID, owned.Keys.ToArray(), owned.Values.ToArray(), long.MaxValue, knownLength);
                 PlanRequest? sent = RequestFromJson(ToJson(request));
                 Assert.IsNotNull(sent);
+                Assert.AreEqual(knownLength, sent.KnownLength);
                 PlanResponse? received = ResponseFromJson(ToJson(Plan(gameData, sent)));
                 Assert.IsNotNull(received);
                 return received;
             }
+
+            static string Describe(PlanStep step) => $"{step.Kind} {step.MonsterId} [{string.Join(",", step.IngredientIds)}] +{step.MinPlusTotal}";
 
             PlanResponse plan = Solve(inventory);
             Assert.IsTrue(plan.IsShortest);
@@ -404,6 +408,10 @@ namespace Tests
                 left--;
                 Assert.HasCount(left, plan.Steps);
                 Assert.IsTrue(plan.IsShortest);
+                PlanResponse known = Solve(inventory, left);
+                Assert.IsTrue(known.IsShortest);
+                Assert.AreEqual(plan.TargetOwned, known.TargetOwned);
+                CollectionAssert.AreEqual(plan.Steps.Select(Describe).ToList(), known.Steps.Select(Describe).ToList());
             }
             Assert.IsTrue(plan.TargetOwned);
             Assert.IsGreaterThan(0, inventory[target.ID]);

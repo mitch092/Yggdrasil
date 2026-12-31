@@ -3,9 +3,11 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading.Tasks;
 using Yggdrasil.Main;
 using static Yggdrasil.Main.GameDataUtils;
 using static Yggdrasil.Main.PlannerUtils;
+using static Yggdrasil.Main.SolverUtils;
 
 namespace WebApp.Services
 {
@@ -17,15 +19,16 @@ namespace WebApp.Services
     }
 
     /// <summary>
-    /// The plan that the Plan panel shows.
+    /// The plan that the Plan panel shows: an answer of the Solver.
     /// </summary>
-    /// <param name="Version">The version of the player's input that the plan is for. See AppState.</param>
+    /// <param name="Version">The version of the player's input that the plan is the answer to. See AppState.</param>
     /// <param name="Steps">What is left to do, in order.</param>
     /// <param name="IsShortest">True if no shorter plan exists. False while the Solver is still looking for one.</param>
     /// <param name="TargetOwned">True if the target is in the inventory.</param>
     /// <param name="ScratchCost">The number of actions that the target takes with an empty inventory, or -1 if it cannot be had that way yet.</param>
     /// <param name="UnlockLevel">For a target that cannot be had: the first progress level at which it can, or -1.</param>
-    public sealed record PlanView(long Version, IReadOnlyList<PlanStep> Steps, bool IsShortest, bool TargetOwned, int ScratchCost, int UnlockLevel);
+    /// <param name="StepsDone">How many steps the player had ticked off, one after the other, when they got to the input that this plan is for. Only for showing how far along they are.</param>
+    public sealed record PlanView(long Version, IReadOnlyList<PlanStep> Steps, bool IsShortest, bool TargetOwned, int ScratchCost, int UnlockLevel, int StepsDone);
 
     /// <summary>
     /// What one game's part of the app looks like when it is saved in the browser.
@@ -40,8 +43,10 @@ namespace WebApp.Services
     ///
     /// Each game has its own inventory, target and progress, and all of it is saved in the browser, so that it is still there on the next visit.
     ///
-    /// Every change to the input of the Solver gets a new version number and goes to the PlannerEngine. Answers carry the version that they are for,
-    /// and an answer for an older version is ignored: the player has moved on.
+    /// The plan depends on three things and on nothing else: the inventory, the target and the progress level. It is what the Solver answers for them.
+    /// Every change to one of them, however it came about (the Setup panel, a step ticked off, an undo), gets a new version number and goes to the PlannerEngine,
+    /// and the Solver's answer replaces the plan. Answers carry the version that they are for, and an answer for an older version is ignored: the player has moved on.
+    /// Until the answer is there, the plan from before stays on the page to look at (see IsPlanCurrent).
     /// </summary>
     public sealed class AppState
     {
@@ -61,11 +66,24 @@ namespace WebApp.Services
         private readonly List<Monster> recipeTrail = [];
         private Dictionary<int, int> inventory = [];
         private long version;
+        // How many steps the player has ticked off, one after the other, to get to the current input.
+        private int stepsDone;
+        // False from a change to the Solver's input until the Solver says something about it.
+        private bool answered = true;
+        // Counts the times that waiting for the Solver began.
+        private long waits;
+
+        // How long the Solver gets before the pages show that they are waiting for it. Its answer is nearly always there sooner, and then nothing on the page has to change twice.
+        private static readonly TimeSpan s_grace = TimeSpan.FromMilliseconds(150);
 
         /// <summary>
-        /// Something that can be undone: what the inventory and the plan were before it.
+        /// Something that can be undone: what the inventory was before it.
         /// </summary>
-        private sealed record UndoEntry(string Description, Dictionary<int, int> Inventory, PlanView? Plan, int StepsDone);
+        /// <param name="Description"></param>
+        /// <param name="Inventory"></param>
+        /// <param name="KnownLength">The number of steps of the shortest plan for that inventory, if the Solver had proven it, or SolverUtils.UnknownLength.</param>
+        /// <param name="StepsDone">How many steps the player had ticked off by then.</param>
+        private sealed record UndoEntry(string Description, Dictionary<int, int> Inventory, int KnownLength, int StepsDone);
 
         public AppState(Browser browser, PlannerEngine engine)
         {
@@ -130,12 +148,13 @@ namespace WebApp.Services
         public bool CanGoBackInRecipes => recipeTrail.Count > 0;
 
         /// <summary>
-        /// The latest plan. It can be for an older version of the input than the current one: see IsPlanCurrent.
+        /// The Solver's latest answer. It can be the answer to an older version of the input than the current one: see IsPlanCurrent.
         /// </summary>
         public PlanView? Plan { get; private set; }
 
         /// <summary>
-        /// False while the plan that is shown is still the one from before the player's last change.
+        /// True if the plan is the Solver's answer to the current inventory, target and progress level.
+        /// False from a change to one of them until the Solver has answered: the plan is then still the one from before the change.
         /// </summary>
         public bool IsPlanCurrent => Plan != null && Plan.Version == version;
 
@@ -145,14 +164,20 @@ namespace WebApp.Services
         public bool IsSearching { get; private set; }
 
         /// <summary>
+        /// True if the Solver has had the current input for more than a moment without answering.
+        /// Until then the pages look as if nothing was going on, because the answer is nearly always there within that moment.
+        /// </summary>
+        public bool IsLate { get; private set; }
+
+        /// <summary>
+        /// True if there is something to wait for: the Solver is late with its answer, or it is still looking for a shorter plan than the one that it has given.
+        /// </summary>
+        public bool IsBusy => IsLate || (IsSearching && answered);
+
+        /// <summary>
         /// What went wrong with the current input, if something did.
         /// </summary>
         public string? PlanError { get; private set; }
-
-        /// <summary>
-        /// How many steps of the plan the player has completed since the plan was made.
-        /// </summary>
-        public int StepsDone { get; private set; }
 
         public bool CanUndo => undo.Count > 0;
 
@@ -270,49 +295,43 @@ namespace WebApp.Services
             {
                 return;
             }
-            undo.Push(new UndoEntry("Cleared the inventory", inventory, IsPlanCurrent ? Plan : null, StepsDone));
+            undo.Push(new UndoEntry("Cleared the inventory", inventory, ProvenLength(), stepsDone));
             inventory = [];
             Submit();
         }
 
         /// <summary>
         /// The player has done the first step of the plan: its Monster joins the inventory, and what it used up leaves.
+        /// That is a change to the inventory like any other, so the Solver is asked for the plan again. Returns false if there was no step to do.
         ///
-        /// The rest of the plan stays as it is. If the plan was the shortest one, then so is the rest of it for the new inventory
-        /// (a shorter way to finish would have made the whole plan shorter), and the Solver is not even asked.
-        /// If the Solver was still looking for a shorter plan, it goes on looking from the new inventory, and only a plan that really is shorter replaces what is shown.
-        /// Either way the player never sees the steps that they are following reshuffled into another plan of the same length.
+        /// What it answers is nearly always the rest of the plan, in the same order: the Solver is built to agree with itself that way (see SolverUtils.SolveWithLimit),
+        /// though for some inventories it settles on another plan of the same length.
+        /// And it answers quickly, because it is told how long the answer is. If the plan was the shortest one, then so is the rest of it for the new inventory
+        /// (a shorter way to finish would have made the whole plan shorter), which leaves the Solver nothing to prove.
+        ///
+        /// Only a step of the Solver's answer to the current input can be done: while the plan is out of date, this does nothing.
         /// </summary>
-        public void CompleteNextStep()
+        public bool CompleteNextStep()
         {
             if (Plan == null || !IsPlanCurrent || Plan.Steps.Count == 0)
             {
-                return;
+                return false;
             }
             PlanStep step = Plan.Steps[0];
             Dictionary<int, int>? next = ApplyStep(inventory, step);
             if (next == null)
             {
-                return;
+                return false;
             }
-            undo.Push(new UndoEntry(Describe(step), inventory, Plan, StepsDone));
+            int knownLength = Plan.IsShortest && Plan.Steps.Count > 1 ? Plan.Steps.Count - 1 : UnknownLength;
+            undo.Push(new UndoEntry(Describe(step), inventory, ProvenLength(), stepsDone));
             inventory = next;
-            version++;
-            StepsDone++;
-            List<PlanStep> rest = Plan.Steps.Skip(1).ToList();
-            Plan = Plan with { Version = version, Steps = rest, TargetOwned = rest.Count == 0 };
-            PlanError = null;
-            IsSearching = !Plan.IsShortest;
-            if (IsSearching)
-            {
-                engine.Submit(new SolveJob(version, Game, ProgressLevel, CreateRequest()));
-            }
-            SaveSession();
-            Notify();
+            Submit(knownLength, stepsDone + 1);
+            return true;
         }
 
         /// <summary>
-        /// Takes back the last completed step, or the last clearing of the inventory.
+        /// Takes back the last completed step, or the last clearing of the inventory: the inventory is what it was before, and the Solver is asked for its plan again.
         /// </summary>
         public void Undo()
         {
@@ -322,22 +341,7 @@ namespace WebApp.Services
             }
             UndoEntry entry = undo.Pop();
             inventory = entry.Inventory;
-            if (entry.Plan == null)
-            {
-                Submit();
-                return;
-            }
-            version++;
-            StepsDone = entry.StepsDone;
-            Plan = entry.Plan with { Version = version };
-            PlanError = null;
-            IsSearching = !Plan.IsShortest;
-            if (IsSearching)
-            {
-                engine.Submit(new SolveJob(version, Game, ProgressLevel, CreateRequest()));
-            }
-            SaveSession();
-            Notify();
+            Submit(entry.KnownLength, entry.StepsDone);
         }
 
         /// <summary>
@@ -400,32 +404,55 @@ namespace WebApp.Services
             };
         }
 
-        private PlanRequest CreateRequest() =>
-            new(Game, ProgressLevel, Target?.ID ?? -1, inventory.Keys.ToArray(), inventory.Values.ToArray(), long.MaxValue);
+        /// <summary>
+        /// The number of steps of the shortest plan for the current input, if the Solver has proven it, or SolverUtils.UnknownLength.
+        /// </summary>
+        private int ProvenLength() => Plan != null && IsPlanCurrent && Plan.IsShortest && Plan.Steps.Count > 0 ? Plan.Steps.Count : UnknownLength;
 
         /// <summary>
-        /// The input of the Solver has changed: asks for a new plan.
+        /// The input of the Solver has changed: asks for the plan that goes with it.
         /// The old plan stays to look at until the new one is there, unless it was dropped by the caller.
         /// </summary>
-        private void Submit()
+        /// <param name="knownLength">The number of steps of the shortest plan for the new input, if that follows from what the Solver has proven before. See PlannerUtils.PlanRequest.</param>
+        /// <param name="done">How many steps the player has ticked off, one after the other, to get to the new input.</param>
+        private void Submit(int knownLength = UnknownLength, int done = 0)
         {
             version++;
-            StepsDone = 0;
+            stepsDone = done;
             PlanError = null;
             if (Target == null)
             {
                 Plan = null;
                 IsSearching = false;
+                answered = true;
+                IsLate = false;
                 // Nothing to solve, but the Solver can get ready for when there is.
                 engine.Submit(new SolveJob(version, Game, ProgressLevel, null));
             }
             else
             {
                 IsSearching = true;
-                engine.Submit(new SolveJob(version, Game, ProgressLevel, CreateRequest()));
+                if (answered)
+                {
+                    // Otherwise the page is waiting already, for the answer to an earlier change.
+                    answered = false;
+                    _ = BeLateAsync(++waits);
+                }
+                PlanRequest request = new(Game, ProgressLevel, Target.ID, inventory.Keys.ToArray(), inventory.Values.ToArray(), long.MaxValue, knownLength);
+                engine.Submit(new SolveJob(version, Game, ProgressLevel, request));
             }
             SaveSession();
             Notify();
+        }
+
+        private async Task BeLateAsync(long wait)
+        {
+            await Task.Delay(s_grace);
+            if (!answered && wait == waits)
+            {
+                IsLate = true;
+                Notify();
+            }
         }
 
         private void OnSolveUpdate(SolveUpdate update)
@@ -434,20 +461,12 @@ namespace WebApp.Services
             {
                 return;
             }
+            answered = true;
+            IsLate = false;
             IsSearching = !update.IsFinal;
             if (update.Response is PlanResponse response)
             {
-                // The plan on screen for this same input is either an earlier answer of the Solver or the rest of a plan that the player is following.
-                // It only makes way for a shorter one.
-                bool keep = Plan != null && IsPlanCurrent && Plan.Steps.Count > 0 && response.Steps.Count >= Plan.Steps.Count;
-                if (!keep)
-                {
-                    Plan = new PlanView(version, response.Steps, response.IsShortest, response.TargetOwned, response.ScratchCost, response.UnlockLevel);
-                }
-                else if (response.IsShortest && response.Steps.Count == Plan!.Steps.Count)
-                {
-                    Plan = Plan with { IsShortest = true };
-                }
+                Plan = new PlanView(version, response.Steps, response.IsShortest, response.TargetOwned, response.ScratchCost, response.UnlockLevel, stepsDone);
             }
             PlanError = update.Error;
             Notify();

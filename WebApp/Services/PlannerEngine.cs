@@ -40,6 +40,9 @@ namespace WebApp.Services
     /// (Measured on 2409 random requests with inventories of up to 150 kinds of monster: the first stage proves 99.4% of them,
     /// and takes at most a tenth of a second natively. In the browser everything takes about nine times as long.)
     ///
+    /// A job that comes with the length of its answer (PlanRequest.KnownLength: the player ticked off a step of a plan that was proven) is solved in one stage.
+    /// It has no limit, and it still ends soon: with nothing left to prove, the Solver stops at the first plan of that length.
+    ///
     /// Between the stages the loop looks at the channel and drops the job if a newer one is waiting.
     /// A stage that is still running some time after a newer job arrived is ended the hard way, by restarting the Solver's worker.
     ///
@@ -125,9 +128,10 @@ namespace WebApp.Services
                     }
 
                     watch.Restart();
+                    bool lengthKnown = job.Request.KnownLength != SolverUtils.UnknownLength;
                     for (int stage = 0; channel.Reader.Count == 0; stage++)
                     {
-                        long limit = s_stageLimits[stage];
+                        long limit = lengthKnown ? long.MaxValue : s_stageLimits[stage];
                         PlanResponse response;
                         runningStage = ++stagesStarted;
                         try
@@ -139,7 +143,7 @@ namespace WebApp.Services
                             runningStage = 0;
                         }
                         // In the page the Solver searches no further than SearchLimitInPage, so there a later stage would find nothing new.
-                        bool isFinal = response.IsShortest || stage == s_stageLimits.Length - 1 || (!solver.UsesWorker && limit >= SolverClient.SearchLimitInPage);
+                        bool isFinal = response.IsShortest || lengthKnown || stage == s_stageLimits.Length - 1 || (!solver.UsesWorker && limit >= SolverClient.SearchLimitInPage);
                         Diagnostics = Diagnostics with { UsesWorker = solver.UsesWorker, WorkerError = solver.WorkerError, LastSolveMs = (int)watch.ElapsedMilliseconds };
                         Updated?.Invoke(new SolveUpdate(job.Version, response, isFinal, null));
                         if (isFinal)

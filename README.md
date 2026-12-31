@@ -9,7 +9,7 @@ Tell it which monsters you have, how far you are in the game and which monster y
 ## What it does
 
 - **Setup.** Pick your target, the latest location you have unlocked, and the monsters you own. Monsters are picked from a searchable list with their portraits; you can filter by family, search by name or number, and press Enter to take the best match.
-- **Plan.** The steps, in order, with syntheses placed as early as possible. A scouting step lists the places you have unlocked where the monster appears, with the season, weather or time of day it needs. *Done* ticks off the next step and updates your inventory; *Undo* takes it back. The plan follows every change you make on the Setup side.
+- **Plan.** The steps, in order, with syntheses placed as early as possible and the monsters you own used before anything is scouted. A scouting step lists the places you have unlocked where the monster appears, with the season, weather or time of day it needs. *Done* ticks off the next step and updates your inventory; *Undo* takes it back. The plan depends on your inventory, your target and your progress, and on nothing else: it is worked out again whenever one of them changes, whether you edit the inventory yourself or tick off a step.
 - **Recipes.** Look up a monster to see every recipe that names it, the recipes that make it, and where to find it. Recipes are shown the way the game states them: "Phantom Fencer + any Material monster", not a list of every Material monster.
 - A switch at the top changes between the two games. Each keeps its own inventory, target and progress, saved in your browser.
 

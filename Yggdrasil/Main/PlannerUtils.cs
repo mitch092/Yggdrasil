@@ -42,7 +42,11 @@ namespace Yggdrasil.Main
         /// <param name="InventoryIds">The Monsters that the player has.</param>
         /// <param name="InventoryCounts">How many of each, in the same order.</param>
         /// <param name="SearchLimit">See SolverUtils.SolveWithLimit. long.MaxValue to search until the plan is proven to be the shortest.</param>
-        public sealed record PlanRequest(Game Game, int ProgressLevel, int TargetId, int[] InventoryIds, int[] InventoryCounts, long SearchLimit);
+        /// <param name="KnownLength">
+        /// The number of steps of the shortest plan, for a caller that knows it, or SolverUtils.UnknownLength (see SolverUtils.SolveWithLimit).
+        /// The answer has the same steps either way. With a known length it comes sooner, and it has to be the right length.
+        /// </param>
+        public sealed record PlanRequest(Game Game, int ProgressLevel, int TargetId, int[] InventoryIds, int[] InventoryCounts, long SearchLimit, int KnownLength = UnknownLength);
 
         /// <summary>
         /// The answer to a PlanRequest.
@@ -87,7 +91,7 @@ namespace Yggdrasil.Main
                 }
             }
 
-            Solution solution = SolveWithLimit(gameData, inventory, target, level, request.SearchLimit);
+            Solution solution = SolveWithLimit(gameData, inventory, target, level, request.SearchLimit, request.KnownLength);
             List<PlanStep> steps = solution.Actions.Select(action => ToStep(gameData, action)).ToList();
             bool targetOwned = inventory.ContainsKey(target);
             int scratchCost = index.ScratchCosts[level][target.ID];

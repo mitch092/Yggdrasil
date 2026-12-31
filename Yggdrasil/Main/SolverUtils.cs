@@ -74,6 +74,7 @@ namespace Yggdrasil.Main
         /// Given the GameData record, an inventory, a target monster and the current progress level,
         /// returns the shortest possible list of actions that the player would have to do to create the target monster, in the exact order that the player would have to do them.
         /// The actions are ordered such that SynthActions are done as early as possible. This is because scouting the same Monster gets harder in the game, the more copies of that Monster the player already has in their inventory.
+        /// A Monster that the player owns goes into the first action that wants one of its kind (see PlanTree.ToActions).
         /// If the targetMonster is already in the inventory, returns an empty list.
         /// If the targetMonster cannot be created at the current progressLevel, also returns an empty list.
         /// An example of this: Metal King Slime cannot be made at the start of the game, as Metal Slimes cannot be scouted at progressLevel 0. However, Metal Slimes can be scouted at later progressLevels.
@@ -114,6 +115,13 @@ namespace Yggdrasil.Main
         ///    - The count search (ReducedSearch.Branch) is a branch and bound on how often each recipe is used, with a linear program for its bounds.
         ///      It hardly notices how many owned Monsters are in short supply, but it can take long over a small input that the label search finishes at once.
         ///    A turn is an amount of work that doubles every round, so together they take at most a few times as long as the faster one would have taken alone.
+        /// 5. If the from-scratch plan, with the player's own Monsters taken out of it wherever the plan comes to one, is as short as the best plan, then it is the plan that is returned.
+        ///    The actions of the plan are then put in order (PlanTree.ToActions).
+        ///
+        /// Steps 1 to 4 decide how long the list is, and step 5 which list of that length it is and in what order. Step 5 is there for a caller that solves again
+        /// after the player has done the first action of the list, like the web app: the answer is then the rest of the list, in the same order, for every list
+        /// that came out of the from-scratch plan. (Where the player's Monsters open up other ways to the target, the searches of steps 3 and 4 return the first shortest plan
+        /// that they come across, and after an action that can be another plan of the same length.)
         /// </summary>
         /// <param name="gameData">A record containing pre-computed data structures designed to make this method fast.</param>
         /// <param name="inventory">Contains the monsters the player currently has. I.e. 2 King Slimes, 1 Slime, 3 Platypunks</param>
@@ -123,7 +131,33 @@ namespace Yggdrasil.Main
         /// <returns></returns>
         public static Solution SolveWithLimit(GameData gameData, Dictionary<Monster, int> inventory, Monster targetMonster, int progressLevel, long searchLimit)
         {
-            return SolveWithLimit(gameData, inventory, targetMonster, progressLevel, searchLimit, ExactSearch.Both);
+            return SolveWithLimit(gameData, inventory, targetMonster, progressLevel, searchLimit, UnknownLength, ExactSearch.Both);
+        }
+
+        /// <summary>
+        /// What to pass to SolveWithLimit as the known length by a caller that does not know it.
+        /// </summary>
+        public const int UnknownLength = -1;
+
+        /// <summary>
+        /// SolveWithLimit for a caller that already knows how many actions the shortest list has, but not the list itself.
+        /// That is the case after the player has done the first action of a shortest list: what is left of it is a shortest list for the new inventory
+        /// (a shorter way to finish would have made the whole list shorter), so the answer for that inventory has one action fewer.
+        ///
+        /// The result is the same list as without the known length. It only comes sooner: most of the work on a hard input is proving that no shorter list exists,
+        /// and here the search stops as soon as it has a list of the known length. IsShortest is then true on the caller's word.
+        /// So the length has to be right: with one that is too long, the result is a list of that length that claims to be the shortest. One that is too short changes nothing.
+        /// </summary>
+        /// <param name="gameData">A record containing pre-computed data structures designed to make this method fast.</param>
+        /// <param name="inventory">Contains the monsters the player currently has. I.e. 2 King Slimes, 1 Slime, 3 Platypunks</param>
+        /// <param name="targetMonster">Contains the monster the player wants to add to their inventory. I.e., Zoma</param>
+        /// <param name="progressLevel">Contains an int between 0 and 34 inclusive, that represents the current progress level in the game.</param>
+        /// <param name="searchLimit">The number of search steps after which the search gives up on proving that its best plan is the shortest. Not negative. long.MaxValue for no limit.</param>
+        /// <param name="knownLength">The number of actions of the shortest list, or UnknownLength.</param>
+        /// <returns></returns>
+        public static Solution SolveWithLimit(GameData gameData, Dictionary<Monster, int> inventory, Monster targetMonster, int progressLevel, long searchLimit, int knownLength)
+        {
+            return SolveWithLimit(gameData, inventory, targetMonster, progressLevel, searchLimit, knownLength, ExactSearch.Both);
         }
 
         /// <summary>
@@ -157,6 +191,14 @@ namespace Yggdrasil.Main
         /// </summary>
         internal static Solution SolveWithLimit(GameData gameData, Dictionary<Monster, int> inventory, Monster targetMonster, int progressLevel, long searchLimit, ExactSearch exactSearch)
         {
+            return SolveWithLimit(gameData, inventory, targetMonster, progressLevel, searchLimit, UnknownLength, exactSearch);
+        }
+
+        /// <summary>
+        /// What every SolveWithLimit above comes down to.
+        /// </summary>
+        internal static Solution SolveWithLimit(GameData gameData, Dictionary<Monster, int> inventory, Monster targetMonster, int progressLevel, long searchLimit, int knownLength, ExactSearch exactSearch)
+        {
             ArgumentNullException.ThrowIfNull(gameData);
             ArgumentNullException.ThrowIfNull(inventory);
             ArgumentNullException.ThrowIfNull(targetMonster);
@@ -185,6 +227,32 @@ namespace Yggdrasil.Main
             }
 
             int[] scratchCosts = index.ScratchCosts[level];
+            if (knownLength < 0 || knownLength >= Unobtainable)
+            {
+                // Not a length that a plan can have.
+                knownLength = UnknownLength;
+            }
+
+            // Of the plans of one length, one is preferred to whatever the search comes up with: the from-scratch plan, with every Monster that the inventory holds taken from there
+            // where the plan first comes to it. (With an inventory that cannot help, that is the from-scratch plan itself.)
+            // This is what makes the Solver agree with itself as the player follows such a plan. Doing its first action leaves an inventory for which what is left of the plan
+            // is again this plan: the Monster that the action added is on hand, and what it used up is gone, along with the part of the from-scratch plan that would have made it.
+            // And what is left of a shortest plan is a shortest plan (a shorter way to finish would have made the whole plan shorter), so it is the one that is returned again.
+            // Without this the search would be free to return any other plan of that length, and the steps would change under the player's hands.
+            PlanTree? preferredPlan = null;
+            int preferredCost = Unobtainable;
+            if (scratchCosts[target] != Unobtainable)
+            {
+                preferredPlan = new PlanTree(gameData, level);
+                preferredPlan.ExpandFromScratch(preferredPlan.Add(target, PlanTree.NoParent), (int[])owned.Clone());
+                preferredCost = preferredPlan.Cost;
+                if (preferredCost == knownLength)
+                {
+                    // No plan is shorter, so this is the one that any search would end with.
+                    return new Solution(preferredPlan.ToActions(), true);
+                }
+            }
+
             int[] relaxedCosts = index.ComputeRelaxedCosts(scratchCosts, owned);
             if (relaxedCosts[target] == Unobtainable)
             {
@@ -196,7 +264,12 @@ namespace Yggdrasil.Main
             PlanTree? bestPlan = null;
             int lowerBound = relaxedCosts[target];
 
-            if (lowerBound < bestCost)
+            // True as long as there is something to search for: a plan that is shorter than the best one so far may exist.
+            // With a known length there is none once the best plan has that length. A search only ever replaces the best plan by a shorter one,
+            // so stopping there returns the plan that the search would have returned after going on to prove that it is the shortest.
+            bool Open() => lowerBound < bestCost && bestCost != knownLength;
+
+            if (Open())
             {
                 // What later searches take over from earlier ones: the owned Monsters that had to be counted (see ReducedSearch.Improve), and the prices (see ReducedSearch.TunePrices).
                 bool[] trackedMonsters = new bool[monsterCount];
@@ -223,16 +296,16 @@ namespace Yggdrasil.Main
                 }
 
                 // Only the tests ask for this: the count search on its own, with no plan to start from. Its first turns are a single step long, which also checks that it goes on correctly from wherever a turn ends.
-                for (long turn = 1; exactSearch == ExactSearch.Counts && lowerBound < bestCost && limitLeft > 0 && !search.CountFailed; turn = turn > long.MaxValue / 2 ? long.MaxValue : turn * 2)
+                for (long turn = 1; exactSearch == ExactSearch.Counts && Open() && limitLeft > 0 && !search.CountFailed; turn = turn > long.MaxValue / 2 ? long.MaxValue : turn * 2)
                 {
                     CountTurn(turn);
                 }
 
-                if (lowerBound < bestCost)
+                if (Open())
                 {
                     lowerBound = Math.Max(lowerBound, search.TunePrices(bestCost, false));
                 }
-                if (lowerBound < bestCost)
+                if (Open())
                 {
                     // A first plan, found greedily. If it costs exactly the lower bound, it is the shortest.
                     search.Dive(bestCost);
@@ -254,7 +327,7 @@ namespace Yggdrasil.Main
                 bool labelsFit = true;
                 int width = FirstLabelsPerNode;
                 long goalWork = 0;
-                while (lowerBound < bestCost && limitLeft > 0)
+                while (Open() && limitLeft > 0)
                 {
                     if (builtFor != bestCost)
                     {
@@ -364,17 +437,13 @@ namespace Yggdrasil.Main
                 }
             }
 
-            bool isShortest = lowerBound >= bestCost;
-            if (bestPlan == null)
+            if (preferredPlan != null && preferredCost <= bestCost)
             {
-                if (bestCost == Unobtainable)
-                {
-                    return new Solution([], isShortest);
-                }
-                bestPlan = new PlanTree(gameData, level);
-                bestPlan.ExpandFromScratch(bestPlan.Add(target, PlanTree.NoParent));
+                bestCost = preferredCost;
+                bestPlan = preferredPlan;
             }
-            return new Solution(bestPlan.ToActions(), isShortest);
+            bool isShortest = lowerBound >= bestCost || bestCost == knownLength;
+            return new Solution(bestPlan == null ? [] : bestPlan.ToActions(), isShortest);
         }
 
         /// <summary>
@@ -495,92 +564,261 @@ namespace Yggdrasil.Main
             }
 
             /// <summary>
-            /// Orders the plan's actions. A Synthesis can be performed once the Syntheses below it are done and its remaining ingredients are acquired.
-            /// The Synthesis that needs the fewest acquisitions always goes next, so every Synthesis happens as early as the plan allows.
+            /// Fills in the cheapest way to get the node's Monster without using the inventory, except that a Monster of which "left" still has one is taken from there.
+            /// </summary>
+            /// <param name="node"></param>
+            /// <param name="left">How many of each Monster the inventory still has, by Monster ID. What the plan takes is subtracted.</param>
+            public void ExpandFromScratch(int node, int[] left)
+            {
+                int monster = monsters[node];
+                if (left[monster] > 0)
+                {
+                    left[monster]--;
+                    TakeFromInventory(node);
+                    return;
+                }
+                int synthId = index.ScratchSynths[level][monster];
+                if (synthId == NoSynthesis)
+                {
+                    Acquire(node);
+                    return;
+                }
+                Synthesize(node, synthId);
+                for (int i = index.SynthIngredientStarts[synthId]; i < index.SynthIngredientStarts[synthId + 1]; i++)
+                {
+                    ExpandFromScratch(Add(index.SynthIngredients[i], node), left);
+                }
+            }
+
+            /// <summary>
+            /// Orders the plan's actions.
+            ///
+            /// One copy of a Monster is as good as another, so what matters about the plan here is only what it does and how often, not which copy the tree gives to which Synthesis.
+            /// The order is worked out from three sets of numbers: the Monsters on hand (at first those that the plan takes from the inventory), the acquisitions that are left,
+            /// and the Syntheses that are left.
+            ///
+            /// The Synthesis that can be done after the fewest acquisitions always goes next, right after those acquisitions, and it takes what is on hand before anything is acquired for it.
+            /// So every Synthesis happens as early as the plan allows, nothing is acquired before the Synthesis that it is for, and a Monster that the player owns goes into
+            /// the first Synthesis that wants one: it is never kept for a later one while a copy of it is acquired for an earlier one.
+            /// Of the Syntheses that need equally few acquisitions, the one goes next that comes first when the rest of the plan is read from the target down (see FirstInPlan),
+            /// which finishes one branch of the plan before the next one is started.
+            ///
+            /// Every choice follows from those numbers as they are at that moment, and from nothing else. So the order agrees with itself:
+            /// once the first action is done, the rest of the list is the list for the rest of the plan.
             /// </summary>
             public List<GameAction> ToActions()
             {
-                int count = monsters.Count;
                 List<GameAction> actions = [];
+                int target = monsters[0];
                 if (kinds[0] != Synthesized)
                 {
                     if (kinds[0] == Acquired)
                     {
-                        actions.Add(NewAcquireAction(0));
+                        actions.Add(NewAcquireAction(target));
                     }
                     return actions;
                 }
 
-                int[] childStarts = new int[count + 1];
-                for (int node = 1; node < count; node++)
+                int monsterCount = index.MonsterCount;
+                int[] onHand = new int[monsterCount];
+                int[] toAcquire = new int[monsterCount];
+                Dictionary<int, int> synthCounts = [];
+                for (int node = 0; node < monsters.Count; node++)
                 {
-                    childStarts[parents[node] + 1]++;
-                }
-                for (int node = 0; node < count; node++)
-                {
-                    childStarts[node + 1] += childStarts[node];
-                }
-                int[] children = new int[count - 1];
-                int[] next = childStarts.AsSpan(0, count).ToArray();
-                // Missing acquisitions, and Syntheses that have to be done first, per Synthesis.
-                int[] missing = new int[count];
-                int[] blockers = new int[count];
-                List<int> waiting = [];
-                for (int node = 0; node < count; node++)
-                {
-                    if (kinds[node] == Synthesized)
+                    switch (kinds[node])
                     {
-                        waiting.Add(node);
-                    }
-                    if (node > 0)
-                    {
-                        int parent = parents[node];
-                        children[next[parent]++] = node;
-                        if (kinds[node] == Acquired)
-                        {
-                            missing[parent]++;
-                        }
-                        else if (kinds[node] == Synthesized)
-                        {
-                            blockers[parent]++;
-                        }
+                        case FromInventory:
+                            onHand[monsters[node]]++;
+                            break;
+                        case Acquired:
+                            toAcquire[monsters[node]]++;
+                            break;
+                        case Synthesized:
+                            synthCounts[synths[node]] = synthCounts.GetValueOrDefault(synths[node]) + 1;
+                            break;
+                        default:
+                            break;
                     }
                 }
 
-                while (waiting.Count > 0)
+                // The plan's Syntheses, each one once, sorted by the Monster that they make, and how often each is left to do.
+                int[] planSynths = new int[synthCounts.Count];
+                synthCounts.Keys.CopyTo(planSynths, 0);
+                Array.Sort(planSynths, (a, b) => index.SynthResults[a] != index.SynthResults[b] ? index.SynthResults[a].CompareTo(index.SynthResults[b]) : a.CompareTo(b));
+                int[] left = new int[planSynths.Length];
+                // The Syntheses that make a Monster are makerStarts[monster] to makerStarts[monster + 1] of planSynths.
+                int[] makerStarts = new int[monsterCount + 1];
+                for (int i = 0; i < planSynths.Length; i++)
                 {
-                    int best = -1;
-                    for (int i = 0; i < waiting.Count; i++)
+                    left[i] = synthCounts[planSynths[i]];
+                    makerStarts[index.SynthResults[planSynths[i]] + 1]++;
+                }
+                for (int monster = 0; monster < monsterCount; monster++)
+                {
+                    makerStarts[monster + 1] += makerStarts[monster];
+                }
+
+                int[] missing = new int[planSynths.Length];
+                bool[] tied = new bool[planSynths.Length];
+                PlanReader reader = new(index, target, planSynths, makerStarts);
+                while (onHand[target] == 0)
+                {
+                    int fewest = int.MaxValue;
+                    for (int i = 0; i < planSynths.Length; i++)
                     {
-                        int node = waiting[i];
-                        if (blockers[node] == 0 && (best < 0 || missing[node] < missing[waiting[best]]))
+                        missing[i] = left[i] > 0 ? Missing(planSynths[i], onHand, toAcquire) : NotPossible;
+                        if (missing[i] != NotPossible && missing[i] < fewest)
                         {
-                            best = i;
+                            fewest = missing[i];
                         }
                     }
-                    int synthNode = waiting[best];
-                    waiting.RemoveAt(best);
-                    for (int i = childStarts[synthNode]; i < childStarts[synthNode + 1]; i++)
+                    int next = -1;
+                    int ties = 0;
+                    for (int i = 0; i < planSynths.Length; i++)
                     {
-                        if (kinds[children[i]] == Acquired)
+                        tied[i] = missing[i] == fewest;
+                        if (tied[i])
                         {
-                            actions.Add(NewAcquireAction(children[i]));
+                            ties++;
+                            next = next < 0 ? i : next;
                         }
                     }
-                    actions.Add(new SynthAction(gameData.SynthIdToSynth[synths[synthNode]]));
-                    if (synthNode > 0)
+                    if (ties == 0)
                     {
-                        blockers[parents[synthNode]]--;
+                        // A tree that the searches build always has a Synthesis that can be done, until its target is made (see FirstInPlan). This is for a tree that is not one of those.
+                        break;
                     }
+                    if (ties > 1)
+                    {
+                        int first = reader.FirstInPlan(onHand, toAcquire, left, tied);
+                        next = first < 0 ? next : first;
+                    }
+
+                    int synthId = planSynths[next];
+                    for (int i = index.SynthIngredientStarts[synthId]; i < index.SynthIngredientStarts[synthId + 1]; i++)
+                    {
+                        int monster = index.SynthIngredients[i];
+                        if (onHand[monster] > 0)
+                        {
+                            onHand[monster]--;
+                        }
+                        else
+                        {
+                            toAcquire[monster]--;
+                            actions.Add(NewAcquireAction(monster));
+                        }
+                    }
+                    actions.Add(new SynthAction(gameData.SynthIdToSynth[synthId]));
+                    left[next]--;
+                    onHand[index.SynthResults[synthId]]++;
                 }
                 return actions;
             }
 
-            private AcquireAction NewAcquireAction(int node)
+            private const int NotPossible = -1;
+
+            /// <summary>
+            /// The number of acquisitions that a Synthesis needs before it can be done: one for every ingredient that is not on hand.
+            /// NotPossible if the plan has no acquisition left for such an ingredient, which means that it has to be synthesized first.
+            /// </summary>
+            private int Missing(int synthId, int[] onHand, int[] toAcquire)
             {
-                int monster = monsters[node];
-                return new AcquireAction(gameData.MonsterIdToMonster[monster], ToAcquireType(index.AcquireKinds[level][monster]));
+                int missing = 0;
+                int end = index.SynthIngredientStarts[synthId + 1];
+                // The ingredients are in ascending order, so the copies of one Monster follow each other.
+                for (int i = index.SynthIngredientStarts[synthId]; i < end;)
+                {
+                    int monster = index.SynthIngredients[i];
+                    int needed = 1;
+                    while (i + needed < end && index.SynthIngredients[i + needed] == monster)
+                    {
+                        needed++;
+                    }
+                    int toGet = needed - onHand[monster];
+                    if (toGet > 0)
+                    {
+                        if (toAcquire[monster] < toGet)
+                        {
+                            return NotPossible;
+                        }
+                        missing += toGet;
+                    }
+                    i += needed;
+                }
+                return missing;
             }
+
+            /// <summary>
+            /// Reads what is left of a plan as a tree again, from the target down: a Monster is taken from what is on hand if there is one, else acquired if the plan has an acquisition
+            /// of it left, and else made by a Synthesis of the plan that makes it (the one with the lowest ID that is left), whose ingredients are read the same way, in their order.
+            /// What is on hand goes to the places that come first in this reading, so the reading skips what is already done and comes to the unfinished parts of the plan
+            /// in the order in which a player who works on one thing at a time would get to them.
+            ///
+            /// The numbers always add up: every Monster that a Synthesis of the plan wants is on hand, acquired, or made by another Synthesis of the plan, exactly as often as it is wanted.
+            /// That holds for the tree that the plan came from, and doing any Synthesis of the plan keeps it true. So the reading never comes to a Monster that it cannot get,
+            /// and as long as the target is not on hand, the deepest Synthesis in it is one whose ingredients are all on hand or acquired: there is always a Synthesis that can be done next.
+            /// </summary>
+            private sealed class PlanReader(SolverIndex index, int target, int[] planSynths, int[] makerStarts)
+            {
+                private readonly int[] onHand = new int[index.MonsterCount];
+                private readonly int[] toAcquire = new int[index.MonsterCount];
+                private readonly int[] left = new int[planSynths.Length];
+                private readonly Stack<int> open = new();
+
+                /// <summary>
+                /// The first Synthesis in the reading that is one of the wanted ones, as a position in planSynths, or -1 if the reading has none of them.
+                /// </summary>
+                /// <param name="onHandNow">How many of each Monster are on hand.</param>
+                /// <param name="toAcquireNow">How many acquisitions of each Monster the plan has left.</param>
+                /// <param name="leftNow">How often each of the plan's Syntheses is left to do.</param>
+                /// <param name="wanted">The Syntheses to look for.</param>
+                public int FirstInPlan(int[] onHandNow, int[] toAcquireNow, int[] leftNow, bool[] wanted)
+                {
+                    onHandNow.CopyTo(onHand, 0);
+                    toAcquireNow.CopyTo(toAcquire, 0);
+                    leftNow.CopyTo(left, 0);
+                    open.Clear();
+                    open.Push(target);
+                    while (open.Count > 0)
+                    {
+                        int monster = open.Pop();
+                        if (onHand[monster] > 0)
+                        {
+                            onHand[monster]--;
+                            continue;
+                        }
+                        if (toAcquire[monster] > 0)
+                        {
+                            toAcquire[monster]--;
+                            continue;
+                        }
+                        int maker = makerStarts[monster];
+                        while (maker < makerStarts[monster + 1] && left[maker] == 0)
+                        {
+                            maker++;
+                        }
+                        if (maker == makerStarts[monster + 1])
+                        {
+                            continue;
+                        }
+                        if (wanted[maker])
+                        {
+                            return maker;
+                        }
+                        left[maker]--;
+                        int synthId = planSynths[maker];
+                        // Pushed last to first, so that the first ingredient is read first.
+                        for (int i = index.SynthIngredientStarts[synthId + 1] - 1; i >= index.SynthIngredientStarts[synthId]; i--)
+                        {
+                            open.Push(index.SynthIngredients[i]);
+                        }
+                    }
+                    return -1;
+                }
+            }
+
+            private AcquireAction NewAcquireAction(int monster) =>
+                new(gameData.MonsterIdToMonster[monster], ToAcquireType(index.AcquireKinds[level][monster]));
         }
 
         /// <summary>

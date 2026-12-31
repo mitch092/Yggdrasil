@@ -53,7 +53,7 @@
                 <MudIcon Icon="@Icons.Material.Rounded.Route" />
                 @if (State.Target != null && State.Plan is { Steps.Count: > 0 } plan)
                 {
-                    <span class="bottomnav__badge @(State.IsSearching || !State.IsPlanCurrent ? "is-busy" : null)">@plan.Steps.Count</span>
+                    <span class="bottomnav__badge @(State.IsBusy ? "is-busy" : null)">@plan.Steps.Count</span>
                 }
             </span>
             <span>Plan</span>
@@ -77,7 +77,9 @@
             <h3>How the plan is made</h3>
             <p>
                 A plan is the fewest steps possible, not just a short one: the planner keeps searching until it has proven that nothing shorter exists.
-                Syntheses are placed as early in the list as they can be, so that you never carry monsters around that could already have been combined.
+                Syntheses are placed as early in the list as they can be, so that you never carry monsters around that could already have been combined,
+                and a monster that you own is used before another one of its kind is scouted.
+                The plan depends only on your inventory, your progress and your target. It is worked out again after every change, including every step that you tick off.
                 Everything runs in your browser. What you enter is saved on this device only.
             </p>
             <h3>What it does not know</h3>

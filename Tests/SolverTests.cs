@@ -53,6 +53,43 @@ namespace Tests
             Assert.IsGreaterThan(0, current.GetValueOrDefault(target), $"{target.Name} is not in the inventory after the plan.");
         }
 
+        /// <summary>
+        /// An action in words, e.g. "Scout Slime" or "King Slime = Behemoth Slime + Behemoth Slime".
+        /// </summary>
+        private static string Describe(GameAction action) => action switch
+        {
+            AcquireAction acquire => $"{acquire.AcquireType} {acquire.Monster.Name}",
+            SynthAction synth => $"{synth.Synthesis.Result.Name} = {string.Join(" + ", synth.Synthesis.GetIngredients().Select(monster => monster.Name))}",
+            _ => "?",
+        };
+
+        /// <summary>
+        /// Does an action: an acquisition adds its Monster to the inventory, and a Synthesis takes its ingredients and adds its result.
+        /// </summary>
+        private static void Apply(Dictionary<Monster, int> inventory, GameAction action)
+        {
+            if (action is AcquireAction acquire)
+            {
+                inventory[acquire.Monster] = inventory.GetValueOrDefault(acquire.Monster) + 1;
+            }
+            else if (action is SynthAction synth)
+            {
+                foreach ((Monster ingredient, int count) in synth.Synthesis.IngredientCounts())
+                {
+                    Assert.IsGreaterThanOrEqualTo(count, inventory.GetValueOrDefault(ingredient), $"Not enough {ingredient.Name} to synthesize {synth.Synthesis.Result.Name}.");
+                    if (inventory[ingredient] == count)
+                    {
+                        inventory.Remove(ingredient);
+                    }
+                    else
+                    {
+                        inventory[ingredient] -= count;
+                    }
+                }
+                inventory[synth.Synthesis.Result] = inventory.GetValueOrDefault(synth.Synthesis.Result) + 1;
+            }
+        }
+
         [TestMethod]
         [DataRow("Shell Slime", 3)]
         [DataRow("Behemoth Slime", 5)]
@@ -126,6 +163,165 @@ namespace Tests
             List<GameAction> second = Solve(gameData, new Dictionary<Monster, int>(inventory.Reverse()), target, 5);
             CollectionAssert.AreEqual(first, second);
             CollectionAssert.AreEquivalent(copy, inventory);
+        }
+
+        /// <summary>
+        /// A Monster that the player owns goes into the first step that wants one, however many more of it the plan needs later on.
+        ///
+        /// The plan for Corvus at the third location needs 18 Dragonthorns and 16 Cyclopes, and it begins with scouting one of each and synthesizing them into a Beleth.
+        /// A player who has a Dragonthorn must not be told to scout one for that first Beleth, with their own being kept for some step far down the list.
+        /// (The numbers are those of the game data, like the counts in Tests.cs.)
+        /// </summary>
+        [TestMethod]
+        [DataRow(0, 0, 191, 18, 16, "Scout Dragonthorn | Scout Cyclops | Beleth = Dragonthorn + Cyclops")]
+        [DataRow(1, 0, 190, 17, 16, "Scout Cyclops | Beleth = Dragonthorn + Cyclops")]
+        [DataRow(0, 1, 190, 18, 15, "Scout Dragonthorn | Beleth = Dragonthorn + Cyclops")]
+        [DataRow(1, 1, 189, 17, 15, "Beleth = Dragonthorn + Cyclops")]
+        public void TestSolveUsesOwnedMonstersFirst(int dragonthorns, int cyclopes, int expectedActions, int expectedDragonthornScouts, int expectedCyclopsScouts, string expectedStart)
+        {
+            GameData gameData = RealGameData;
+            const int ProgressLevel = 2;
+            Monster corvus = gameData.MonsterNameToMonster["Corvus"];
+            Dictionary<Monster, int> inventory = [];
+            if (dragonthorns > 0)
+            {
+                inventory[gameData.MonsterNameToMonster["Dragonthorn"]] = dragonthorns;
+            }
+            if (cyclopes > 0)
+            {
+                inventory[gameData.MonsterNameToMonster["Cyclops"]] = cyclopes;
+            }
+
+            List<GameAction> actions = Solve(gameData, inventory, corvus, ProgressLevel);
+            AssertPlanWorks(gameData, inventory, corvus, ProgressLevel, actions);
+            Assert.HasCount(expectedActions, actions);
+            Assert.AreEqual(expectedDragonthornScouts, actions.Count(action => Describe(action) == "Scout Dragonthorn"));
+            Assert.AreEqual(expectedCyclopsScouts, actions.Count(action => Describe(action) == "Scout Cyclops"));
+            int startLength = expectedStart.Split(" | ").Length;
+            Assert.AreEqual(expectedStart, string.Join(" | ", actions.Take(startLength).Select(Describe)));
+        }
+
+        /// <summary>
+        /// Follows a plan to its end. After every action the plan is solved again for the inventory as it is then, and that must give what was left of the plan, in the same order.
+        /// Also solves with the length of the answer given (which is how the web app asks after a step is ticked off): that must make no difference to the answer.
+        /// Returns the number of actions.
+        /// </summary>
+        private static int AssertSolveAgreesWithItself(GameData gameData, Dictionary<Monster, int> inventory, Monster target, int progressLevel)
+        {
+            Dictionary<Monster, int> current = new(inventory);
+            Solution first = SolveWithLimit(gameData, current, target, progressLevel, long.MaxValue);
+            Assert.IsTrue(first.IsShortest);
+            List<GameAction> plan = first.Actions;
+            int length = plan.Count;
+            for (int done = 1; done <= length; done++)
+            {
+                string description = $"{target.Name} at level {progressLevel}, after {done} of {length} actions ({Describe(plan[0])})";
+                Apply(current, plan[0]);
+                List<GameAction> rest = plan.GetRange(1, plan.Count - 1);
+
+                Solution again = SolveWithLimit(gameData, current, target, progressLevel, long.MaxValue);
+                Assert.IsTrue(again.IsShortest, description);
+                CollectionAssert.AreEqual(rest.Select(Describe).ToList(), again.Actions.Select(Describe).ToList(), description);
+
+                Solution known = SolveWithLimit(gameData, current, target, progressLevel, long.MaxValue, rest.Count);
+                Assert.IsTrue(known.IsShortest, description);
+                CollectionAssert.AreEqual(again.Actions, known.Actions, description);
+                plan = again.Actions;
+            }
+            Assert.IsGreaterThan(0, current.GetValueOrDefault(target));
+            return length;
+        }
+
+        /// <summary>
+        /// The Solver agrees with itself: when the player does the first action of a plan and the plan is solved again, the answer is the rest of that plan.
+        /// The web app relies on this. It solves again after every step that the player ticks off, and the steps that are left should not be rearranged by that.
+        ///
+        /// This holds for every plan that is the from-scratch plan with the player's own Monsters taken out of it (see SolverUtils.SolveWithLimit), so for every plan that starts
+        /// from an inventory that cannot shorten it. Here: random targets with nothing owned, in both games, and the plan that this was first seen to go wrong for.
+        /// With an inventory that offers other ways to the target, the Solver can settle on another plan of the same length after a step. That is not tested for here.
+        /// </summary>
+        [TestMethod]
+        [DataRow(Game.Dqm3, 31)]
+        [DataRow(Game.Dqm4, 32)]
+        public void TestSolveAgreesWithItself(Game game, int seed)
+        {
+            GameData gameData = game == Game.Dqm3 ? RealGameData : GameDataUtils.GetGameData(game);
+            Monster[] monsters = gameData.MonsterIdToMonster;
+            Random random = new(seed);
+            int plans = 0;
+            for (int round = 0; round < 1000 && plans < 30; round++)
+            {
+                int progressLevel = random.Next(gameData.Locations.Length);
+                Monster target = monsters[random.Next(monsters.Length)];
+                // Plans of a few actions test little, and long ones are left out to keep the test short: every action is two more calls of the Solver.
+                int scratchCost = gameData.SolverIndex.ScratchCosts[progressLevel][target.ID];
+                if (scratchCost is < 6 or > 100)
+                {
+                    continue;
+                }
+                plans++;
+                Assert.AreEqual(scratchCost, AssertSolveAgreesWithItself(gameData, [], target, progressLevel));
+            }
+            Assert.AreEqual(30, plans);
+
+            if (game == Game.Dqm3)
+            {
+                // Its inventories along the way hold up to four Dragonthorns and Cyclopes at once, next to what was synthesized from the others.
+                Assert.AreEqual(191, AssertSolveAgreesWithItself(gameData, [], gameData.MonsterNameToMonster["Corvus"], 2));
+                // A plan that starts with Monsters of the from-scratch plan in the inventory is such a plan too.
+                Dictionary<Monster, int> inventory = gameData.MonsterNameToMonster.InventoryFromNames(new() { ["Dragonthorn"] = 3, ["Cyclops"] = 1, ["Slime"] = 2 });
+                AssertSolveAgreesWithItself(gameData, inventory, gameData.MonsterNameToMonster["Corvus"], 2);
+            }
+        }
+
+        /// <summary>
+        /// A caller that knows how long the shortest plan is gets the same plan as one that does not, whatever the search limit: knowing the length only ends the search sooner.
+        /// A length that is too short, or that no plan can have, changes nothing at all.
+        /// </summary>
+        [TestMethod]
+        public void TestSolveWithKnownLength()
+        {
+            GameData gameData = RealGameData;
+            Random random = new(5151);
+            Monster[] monsters = gameData.MonsterIdToMonster;
+            for (int round = 0; round < 80; round++)
+            {
+                int progressLevel = random.Next(35);
+                Dictionary<Monster, int> inventory = [];
+                int size = random.Next(0, 14);
+                for (int i = 0; i < size; i++)
+                {
+                    inventory[monsters[random.Next(monsters.Length)]] = random.Next(1, 3);
+                }
+                Monster target = monsters[random.Next(monsters.Length)];
+                if (inventory.ContainsKey(target))
+                {
+                    continue;
+                }
+                string description = $"round {round}, target {target.Name}, level {progressLevel}";
+                Solution exact = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue);
+                Assert.IsTrue(exact.IsShortest, description);
+                int length = exact.Actions.Count;
+
+                foreach (long searchLimit in new long[] { 0, 1000, 100_000, long.MaxValue })
+                {
+                    Solution plain = SolveWithLimit(gameData, inventory, target, progressLevel, searchLimit);
+                    Solution known = SolveWithLimit(gameData, inventory, target, progressLevel, searchLimit, length);
+                    CollectionAssert.AreEqual(plain.Actions, known.Actions, $"{description}, limit {searchLimit}");
+                    // With the length known, a plan of that length needs no proof.
+                    Assert.AreEqual(plain.IsShortest || plain.Actions.Count == length, known.IsShortest, $"{description}, limit {searchLimit}");
+                }
+                foreach (int wrongLength in new[] { length - 1, UnknownLength, -7, int.MaxValue })
+                {
+                    if (wrongLength == 0 && length == 0)
+                    {
+                        continue;
+                    }
+                    Solution other = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue, wrongLength);
+                    Assert.IsTrue(other.IsShortest, $"{description}, known length {wrongLength}");
+                    CollectionAssert.AreEqual(exact.Actions, other.Actions, $"{description}, known length {wrongLength}");
+                }
+            }
         }
 
         /// <summary>
@@ -267,7 +463,7 @@ namespace Tests
             Solution solution = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue);
             Assert.IsTrue(solution.IsShortest, description);
             CollectionAssert.AreEqual(solution.Actions, Solve(gameData, inventory, target, progressLevel), description);
-            foreach (ExactSearch exactSearch in new[] { ExactSearch.Labels, ExactSearch.WideLabels, ExactSearch.Counts })
+            foreach (ExactSearch exactSearch in new[] { ExactSearch.Both, ExactSearch.Labels, ExactSearch.WideLabels, ExactSearch.Counts })
             {
                 Solution other = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue, exactSearch);
                 Assert.IsTrue(other.IsShortest, $"{description}, {exactSearch}");
@@ -276,6 +472,10 @@ namespace Tests
                 {
                     AssertPlanWorks(gameData, inventory, target, progressLevel, other.Actions);
                 }
+                // Knowing the length of the answer must not change it (see SolveWithLimit).
+                Solution known = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue, solution.Actions.Count, exactSearch);
+                Assert.IsTrue(known.IsShortest, $"{description}, {exactSearch}, known length");
+                CollectionAssert.AreEqual(other.Actions, known.Actions, $"{description}, {exactSearch}, known length");
             }
             return solution.Actions;
         }
