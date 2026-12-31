@@ -94,23 +94,21 @@
                     // This is still the plan from before the last change, and the planner is taking its time over the new one.
                     <span class="status status--busy"><MudProgressCircular Indeterminate="true" Size="Size.Small" Class="status__spin" />Updating…</span>
                 }
-                else if (plan.IsBest)
+                else if (plan.IsShortest)
                 {
-                    <MudTooltip Text="@(hard > 0
-                        ? "No plan for your inventory and progress needs fewer hard-to-get monsters, and none that needs as few is shorter."
-                        : "No plan for your inventory and progress is shorter without needing a hard-to-get monster: a metal slime, or one that only comes from an egg or in a special way.")">
+                    <MudTooltip Text="No shorter list of steps exists for your inventory and progress, unless it takes a hard-to-get monster for a step that can do without one: a metal slime, or a monster that only comes from an egg or in a special way.">
                         <span class="status status--ok"><MudIcon Icon="@Icons.Material.Rounded.Verified" Size="Size.Small" />Best possible</span>
                     </MudTooltip>
                 }
                 else if (State.IsSearching)
                 {
-                    <MudTooltip Text="This plan works. The planner is still checking whether a better one exists.">
+                    <MudTooltip Text="This plan works. The planner is still checking whether a shorter one exists.">
                         <span class="status status--busy"><MudProgressCircular Indeterminate="true" Size="Size.Small" Class="status__spin" />Looking for a better plan…</span>
                     </MudTooltip>
                 }
                 else
                 {
-                    <MudTooltip Text="This plan works, but the planner stopped before it could rule out a better one: your browser cannot run it in the background.">
+                    <MudTooltip Text="This plan works, but the planner stopped before it could rule out a shorter one: your browser cannot run it in the background.">
                         <span class="status status--busy"><MudIcon Icon="@Icons.Material.Rounded.HelpOutline" Size="Size.Small" />Not proven best</span>
                     </MudTooltip>
                 }
@@ -140,7 +138,7 @@
                 }
                 @if (hard > 0)
                 {
-                    <MudTooltip Text="Metal slimes, and monsters that only come from an egg or in a special way. The plan asks for one only where there is no way around it.">
+                    <MudTooltip Text="Metal slimes, and monsters that only come from an egg or in a special way. The plan asks for one only where what it goes into cannot be made without.">
                         <span class="fact fact--hard"><MudIcon Icon="@Icons.Material.Rounded.PriorityHigh" Size="Size.Small" />@hard hard to get</span>
                     </MudTooltip>
                 }

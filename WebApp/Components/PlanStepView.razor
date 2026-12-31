@@ -156,11 +156,11 @@
     };
 
     /// <summary>
-    /// Why the plan has a hard acquisition in it at all.
+    /// Why the plan has a hard acquisition in it at all: the Monster that it goes into has no recipe without a hard Monster, or the Solver would not know this one (see SolverIndexUtils.CreateSolverIndex).
     /// </summary>
     private string HardNote => Step.Kind == StepKind.Scout
-        ? "Hard to scout. The plan has no way around this one."
-        : "The plan has no way around this one.";
+        ? "Hard to scout. It is in the plan because what it goes into cannot be made without a monster that is hard to get."
+        : "It is in the plan because what it goes into cannot be made without a monster that is hard to get.";
 
     private string KindIcon => Step.Kind switch
     {

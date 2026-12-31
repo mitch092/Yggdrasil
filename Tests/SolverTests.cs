@@ -26,6 +26,12 @@ namespace Tests
 
         private static GameData GetData(Game game) => game == Game.Dqm3 ? s_gameData.Value : s_dqm4.Value;
 
+        // The Syntheses of the two games from before the ones were dropped that take hard Monsters without needing to (SolverIndexUtils.CreateSolverIndex).
+        private static readonly Lazy<List<(int Result, int[] Ingredients)>> s_allSyntheses = new(() => HardMonsters.GetSyntheses(CreateSolverIndex(s_gameData.Value, dropHardSyntheses: false)));
+        private static readonly Lazy<List<(int Result, int[] Ingredients)>> s_allSynthesesDqm4 = new(() => HardMonsters.GetSyntheses(CreateSolverIndex(s_dqm4.Value, dropHardSyntheses: false)));
+
+        private static List<(int Result, int[] Ingredients)> GetAllSyntheses(Game game) => game == Game.Dqm3 ? s_allSyntheses.Value : s_allSynthesesDqm4.Value;
+
         private static List<GameAction> SolveByName(GameData gameData, Dictionary<string, int> inventory, string target, int progressLevel) =>
             Solve(gameData, gameData.MonsterNameToMonster.InventoryFromNames(inventory), gameData.MonsterNameToMonster[target], progressLevel);
 
@@ -207,37 +213,32 @@ namespace Tests
         }
 
         /// <summary>
-        /// Follows a plan to its end. After every action the plan is solved again for the inventory as it is then, and that must give what was left of the plan, in the same order,
-        /// at what the plan cost before less the cost of the action.
-        /// Also solves with that cost given (which is how the web app asks after a step is ticked off): that must make no difference to the answer.
+        /// Follows a plan to its end. After every action the plan is solved again for the inventory as it is then, and that must give what was left of the plan, in the same order.
+        /// Also solves with the length of the answer given (which is how the web app asks after a step is ticked off): that must make no difference to the answer.
         /// Returns the number of actions.
         /// </summary>
         private static int AssertSolveAgreesWithItself(GameData gameData, Dictionary<Monster, int> inventory, Monster target, int progressLevel)
         {
             Dictionary<Monster, int> current = new(inventory);
             Solution first = SolveWithLimit(gameData, current, target, progressLevel, long.MaxValue);
-            Assert.IsTrue(first.IsBest);
+            Assert.IsTrue(first.IsShortest);
             List<GameAction> plan = first.Actions;
             int length = plan.Count;
-            int cost = first.Cost;
             for (int done = 1; done <= length; done++)
             {
                 string description = $"{target.Name} at level {progressLevel}, after {done} of {length} actions ({Describe(plan[0])})";
-                cost -= GetActionCost(gameData, plan[0], progressLevel);
                 Apply(current, plan[0]);
                 List<GameAction> rest = plan.GetRange(1, plan.Count - 1);
 
                 Solution again = SolveWithLimit(gameData, current, target, progressLevel, long.MaxValue);
-                Assert.IsTrue(again.IsBest, description);
-                Assert.AreEqual(cost, again.Cost, description);
+                Assert.IsTrue(again.IsShortest, description);
                 CollectionAssert.AreEqual(rest.Select(Describe).ToList(), again.Actions.Select(Describe).ToList(), description);
 
-                Solution known = SolveWithLimit(gameData, current, target, progressLevel, long.MaxValue, cost);
-                Assert.IsTrue(known.IsBest, description);
+                Solution known = SolveWithLimit(gameData, current, target, progressLevel, long.MaxValue, rest.Count);
+                Assert.IsTrue(known.IsShortest, description);
                 CollectionAssert.AreEqual(again.Actions, known.Actions, description);
                 plan = again.Actions;
             }
-            Assert.AreEqual(0, cost);
             Assert.IsGreaterThan(0, current.GetValueOrDefault(target));
             return length;
         }
@@ -248,9 +249,9 @@ namespace Tests
         ///
         /// This holds for every plan that is the from-scratch plan with the player's own Monsters taken out of it (see SolverUtils.SolveWithLimit), so for every plan that starts
         /// from an inventory that cannot shorten it. Here: random targets with nothing owned, in both games, and the plan that this was first seen to go wrong for.
-        /// With an inventory that offers other ways to the target, the Solver can settle on another plan of the same cost after a step. That is not tested for here.
+        /// With an inventory that offers other ways to the target, the Solver can settle on another plan of the same length after a step. That is not tested for here.
         ///
-        /// Some of the plans have hard acquisitions in them. Those are the ones where a Monster that was just acquired at great cost is, one solve later, a Monster in the inventory.
+        /// Some of the plans have hard acquisitions in them: a Monster that was hard to get is, one solve later, a Monster in the inventory like any other.
         /// </summary>
         [TestMethod]
         [DataRow(Game.Dqm3, 31)]
@@ -267,14 +268,14 @@ namespace Tests
                 int progressLevel = random.Next(gameData.Locations.Length);
                 Monster target = monsters[random.Next(monsters.Length)];
                 // Plans of a few actions test little, and long ones are left out to keep the test short: every action is two more calls of the Solver.
-                List<GameAction> actions = Solve(gameData, [], target, progressLevel);
-                if (actions.Count is < 6 or > 100)
+                int scratchCost = gameData.SolverIndex.ScratchCosts[progressLevel][target.ID];
+                if (scratchCost is < 6 or > 100)
                 {
                     continue;
                 }
                 plans++;
-                hardPlans += HardMonsters.CountHardAcquisitions(gameData, actions) > 0 ? 1 : 0;
-                Assert.AreEqual(actions.Count, AssertSolveAgreesWithItself(gameData, [], target, progressLevel));
+                hardPlans += HardMonsters.CountHardAcquisitions(gameData, Solve(gameData, [], target, progressLevel)) > 0 ? 1 : 0;
+                Assert.AreEqual(scratchCost, AssertSolveAgreesWithItself(gameData, [], target, progressLevel));
             }
             Assert.AreEqual(30, plans);
             Assert.IsGreaterThan(0, hardPlans);
@@ -292,11 +293,11 @@ namespace Tests
         }
 
         /// <summary>
-        /// A caller that knows what the best plan costs gets the same plan as one that does not, whatever the search limit: knowing the cost only ends the search sooner.
-        /// A cost that is too low, or that no plan can have, changes nothing at all.
+        /// A caller that knows how long the shortest plan is gets the same plan as one that does not, whatever the search limit: knowing the length only ends the search sooner.
+        /// A length that is too short, or that no plan can have, changes nothing at all.
         /// </summary>
         [TestMethod]
-        public void TestSolveWithKnownCost()
+        public void TestSolveWithKnownLength()
         {
             GameData gameData = RealGameData;
             Random random = new(5151);
@@ -317,35 +318,35 @@ namespace Tests
                 }
                 string description = $"round {round}, target {target.Name}, level {progressLevel}";
                 Solution exact = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue);
-                Assert.IsTrue(exact.IsBest, description);
-                int cost = exact.Cost;
+                Assert.IsTrue(exact.IsShortest, description);
+                int length = exact.Actions.Count;
 
                 foreach (long searchLimit in new long[] { 0, 1000, 100_000, long.MaxValue })
                 {
                     Solution plain = SolveWithLimit(gameData, inventory, target, progressLevel, searchLimit);
-                    Solution known = SolveWithLimit(gameData, inventory, target, progressLevel, searchLimit, cost);
+                    Solution known = SolveWithLimit(gameData, inventory, target, progressLevel, searchLimit, length);
                     CollectionAssert.AreEqual(plain.Actions, known.Actions, $"{description}, limit {searchLimit}");
-                    Assert.AreEqual(plain.Cost, known.Cost, $"{description}, limit {searchLimit}");
-                    // With the cost known, a plan of that cost needs no proof.
-                    Assert.AreEqual(plain.IsBest || plain.Cost == cost, known.IsBest, $"{description}, limit {searchLimit}");
+                    // With the length known, a plan of that length needs no proof.
+                    Assert.AreEqual(plain.IsShortest || plain.Actions.Count == length, known.IsShortest, $"{description}, limit {searchLimit}");
                 }
-                foreach (int wrongCost in new[] { cost - 1, UnknownCost, -7, int.MaxValue })
+                foreach (int wrongLength in new[] { length - 1, UnknownLength, -7, int.MaxValue })
                 {
-                    if (wrongCost == 0 && cost == 0)
+                    if (wrongLength == 0 && length == 0)
                     {
                         continue;
                     }
-                    Solution other = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue, wrongCost);
-                    Assert.IsTrue(other.IsBest, $"{description}, known cost {wrongCost}");
-                    CollectionAssert.AreEqual(exact.Actions, other.Actions, $"{description}, known cost {wrongCost}");
+                    Solution other = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue, wrongLength);
+                    Assert.IsTrue(other.IsShortest, $"{description}, known length {wrongLength}");
+                    CollectionAssert.AreEqual(exact.Actions, other.Actions, $"{description}, known length {wrongLength}");
                 }
             }
         }
 
         /// <summary>
-        /// With an empty inventory, every obtainable Monster must cost exactly its precomputed from-scratch cost, and the plan must work.
+        /// With an empty inventory, every obtainable Monster must take exactly its precomputed from-scratch cost, and the plan must work.
         /// And the plan must be the one that avoids hard acquisitions at any price: it has the fewest that any plan can have, and of the plans with that many it is the shortest.
-        /// What that takes is worked out here without any weights (HardMonsters.FromScratch), so this is also the test that the Solver's weights are heavy enough.
+        /// What that takes is worked out here on the Syntheses from before any were dropped for taking hard Monsters (HardMonsters.FromScratch).
+        /// The Solver only looks for the shortest plan: that this is also the one with the fewest hard acquisitions is what dropping those Syntheses is for.
         /// </summary>
         [TestMethod]
         [DataRow(Game.Dqm3, new[] { 0, 9, 20, 34 })]
@@ -353,16 +354,16 @@ namespace Tests
         public void TestSolveEveryMonsterFromScratch(Game game, int[] progressLevels)
         {
             GameData gameData = GetData(game);
-            int[] hardness = gameData.SolverIndex.Hardness;
+            List<(int Result, int[] Ingredients)> allSyntheses = GetAllSyntheses(game);
             foreach (int progressLevel in progressLevels)
             {
                 int[] scratchCosts = gameData.SolverIndex.ScratchCosts[progressLevel];
-                (int Hard, int Actions)?[] expected = HardMonsters.FromScratch(gameData, progressLevel);
+                (int Hard, int Actions)?[] expected = HardMonsters.FromScratch(gameData, allSyntheses, progressLevel);
                 foreach (Monster target in gameData.MonsterIdToMonster)
                 {
                     string description = $"{target.Name} at level {progressLevel}";
                     Solution solution = SolveWithLimit(gameData, [], target, progressLevel, long.MaxValue);
-                    Assert.IsTrue(solution.IsBest, description);
+                    Assert.IsTrue(solution.IsShortest, description);
                     if (expected[target.ID] is not (int hard, int count))
                     {
                         Assert.IsEmpty(solution.Actions, description);
@@ -370,9 +371,8 @@ namespace Tests
                         continue;
                     }
                     Assert.HasCount(count, solution.Actions, description);
+                    Assert.AreEqual(count, scratchCosts[target.ID], description);
                     Assert.AreEqual(hard, HardMonsters.CountHardAcquisitions(gameData, solution.Actions), description);
-                    Assert.AreEqual(scratchCosts[target.ID], solution.Cost, description);
-                    Assert.AreEqual(HardMonsters.SolverCost(gameData, hardness, solution.Actions, target), solution.Cost, description);
                     AssertPlanWorks(gameData, [], target, progressLevel, solution.Actions);
                 }
             }
@@ -412,7 +412,7 @@ namespace Tests
         }
 
         /// <summary>
-        /// Hard Monsters that the player owns. A plan uses one where it would otherwise have to go and get one, and for nothing else:
+        /// Hard Monsters that the player owns. A plan uses one where the Monster that it goes into cannot be made without, and for nothing else:
         /// not to fill a place that any Monster of a family can fill, and not to save itself a few actions.
         /// </summary>
         [TestMethod]
@@ -431,9 +431,8 @@ namespace Tests
             {
                 Dictionary<Monster, int> inventory = owned.ToDictionary(entry => entry.Monster, entry => entry.Count);
                 Solution solution = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue);
-                Assert.IsTrue(solution.IsBest);
+                Assert.IsTrue(solution.IsShortest);
                 AssertPlanWorks(gameData, inventory, target, progressLevel, solution.Actions);
-                Assert.AreEqual(HardMonsters.SolverCost(gameData, hardness, solution.Actions, target), solution.Cost);
                 return solution.Actions;
             }
 
@@ -452,20 +451,19 @@ namespace Tests
             Assert.AreEqual(1, HardMonsters.CountHardAcquisitions(gameData, Plan(grandpaSlime, LastLevel, (metalKingSlime, 1))));
             Assert.AreEqual(0, HardMonsters.CountHardAcquisitions(gameData, Plan(grandpaSlime, LastLevel, (metalKingSlime, 2))));
 
-            // A Metal King Slime can be scouted, or made out of two Liquid Metal Slimes. Scouting takes one hard acquisition where the other way takes two, so that is the plan.
-            // But two Liquid Metal Slimes that the player has make one without any, and so do four Metal Slimes.
+            // A Metal King Slime can be scouted, or made out of two Liquid Metal Slimes: every way to it takes a metal slime, so none of them is dropped.
+            // Out of nothing, scouting it is one action and the plan. With two Liquid Metal Slimes in the inventory the Synthesis is one action as well:
+            // which of the two the plan then is, is the Solver's choice between equals (SolverUtils.SolveWithLimit), and nothing here says that it avoids the scouting.
             Assert.AreEqual("Scout Metal King Slime", string.Join(" | ", Plan(metalKingSlime, LastLevel).Select(Describe)));
-            Assert.AreEqual("Metal King Slime = Liquid Metal Slime + Liquid Metal Slime", string.Join(" | ", Plan(metalKingSlime, LastLevel, (liquidMetalSlime, 2)).Select(Describe)));
-            Assert.AreEqual("Liquid Metal Slime = Metal Slime + Metal Slime | Liquid Metal Slime = Metal Slime + Metal Slime | Metal King Slime = Liquid Metal Slime + Liquid Metal Slime",
-                string.Join(" | ", Plan(metalKingSlime, LastLevel, (metalSlime, 4)).Select(Describe)));
-            // One Liquid Metal Slime does not help: the other one would have to be scouted, which is no better than scouting the Metal King Slime, and the player keeps theirs.
-            Assert.AreEqual("Scout Metal King Slime", string.Join(" | ", Plan(metalKingSlime, LastLevel, (liquidMetalSlime, 1)).Select(Describe)));
-            // Where Metal King Slimes cannot be scouted yet, it does: four Metal Slimes to scout become two.
+            Assert.HasCount(1, Plan(metalKingSlime, LastLevel, (liquidMetalSlime, 2)));
+            Assert.HasCount(1, Plan(metalKingSlime, LastLevel, (metalSlime, 4)));
+            // Where Metal King Slimes cannot be scouted yet, the player's own metal slimes are what the plan is made of: four Metal Slimes to scout become two, or none.
             Assert.AreEqual(4, HardMonsters.CountHardAcquisitions(gameData, Plan(metalKingSlime, 15)));
             Assert.AreEqual(2, HardMonsters.CountHardAcquisitions(gameData, Plan(metalKingSlime, 15, (liquidMetalSlime, 1))));
+            Assert.AreEqual("Metal King Slime = Liquid Metal Slime + Liquid Metal Slime", string.Join(" | ", Plan(metalKingSlime, 15, (liquidMetalSlime, 2)).Select(Describe)));
 
             // The other way round: hard Monsters in the inventory change nothing about a plan that has no need for them.
-            // A Metal King Slime fits wherever a recipe takes any Monster of the Slime family, and so did the plans, before hard acquisitions had a weight.
+            // A Metal King Slime fits wherever a recipe takes any Monster of the Slime family, and so did the plans, before those Syntheses were dropped.
             Dictionary<Monster, int> hardInventory = new() { [metalSlime] = 2, [liquidMetalSlime] = 2, [metalKingSlime] = 2, [gemSlime] = 1 };
             int easyTargets = 0;
             foreach (Monster target in gameData.MonsterIdToMonster)
@@ -481,7 +479,7 @@ namespace Tests
         }
 
         /// <summary>
-        /// Random inventories on the real game: every plan must work and be proven to be the best, and owning Monsters must never make a plan cost more.
+        /// Random inventories on the real game: every plan must work and be proven to be the shortest, and owning Monsters must never make a plan longer.
         /// The rows differ in how many different Monsters an inventory holds at most, and how many of each. The large inventories are the hard ones for the Solver:
         /// they hold dozens of different Monsters that a plan wants more of than the player owns, and some of their targets cannot be made at all although every ingredient seems to be within reach.
         ///
@@ -489,14 +487,13 @@ namespace Tests
         /// were checked against each other on these inventories. A total only changes if some plan changes, so like the counts in Tests.cs it has to be derived again when the game data changes, and only then.
         /// </summary>
         [TestMethod]
-        [DataRow(12345, 25, 4, 2350, 12899, 211)]
-        [DataRow(2, 25, 4, 2336, 14319, 303)]
-        [DataRow(1, 60, 6, 2275, 10197, 269)]
-        [DataRow(9, 150, 2, 2073, 7705, 145)]
+        [DataRow(12345, 25, 4, 2350, 12891, 212)]
+        [DataRow(2, 25, 4, 2336, 14319, 304)]
+        [DataRow(1, 60, 6, 2275, 10195, 272)]
+        [DataRow(9, 150, 2, 2073, 7704, 145)]
         public void TestSolveRandomInventories(int seed, int maxOwnedTypes, int maxOwnedCount, int expectedQueries, int expectedActions, int expectedHardAcquisitions)
         {
             GameData gameData = RealGameData;
-            int[] hardness = gameData.SolverIndex.Hardness;
             Random random = new(seed);
             Monster[] monsters = gameData.MonsterIdToMonster;
             int solved = 0;
@@ -518,23 +515,21 @@ namespace Tests
                     {
                         continue;
                     }
-                    string description = $"round {round}, target {target.Name}, level {progressLevel}";
                     Solution solution = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue);
-                    Assert.IsTrue(solution.IsBest, description);
+                    Assert.IsTrue(solution.IsShortest, $"round {round}, target {target.Name}, level {progressLevel}");
                     List<GameAction> actions = solution.Actions;
                     int scratchCost = gameData.SolverIndex.ScratchCosts[progressLevel][target.ID];
                     solved++;
                     totalActions += actions.Count;
                     totalHardAcquisitions += HardMonsters.CountHardAcquisitions(gameData, actions);
-                    Assert.AreEqual(HardMonsters.SolverCost(gameData, hardness, actions, target), solution.Cost, description);
                     if (actions.Count > 0)
                     {
                         AssertPlanWorks(gameData, inventory, target, progressLevel, actions);
-                        Assert.IsLessThanOrEqualTo(scratchCost, solution.Cost, description);
+                        Assert.IsLessThanOrEqualTo(scratchCost, actions.Count);
                     }
                     else
                     {
-                        Assert.AreEqual(Unobtainable, scratchCost, description);
+                        Assert.AreEqual(Unobtainable, scratchCost);
                     }
                 }
             }
@@ -544,8 +539,8 @@ namespace Tests
         }
 
         /// <summary>
-        /// The search limit only decides how hard the search tries: with any limit the plan works, a plan that is reported as the best costs what the one found without a limit costs,
-        /// and no plan costs less than that one.
+        /// The search limit only decides how hard the search tries: with any limit the plan works, a plan that is reported as the shortest is as short as the one found without a limit,
+        /// and no plan is shorter than that one.
         /// </summary>
         [TestMethod]
         public void TestSolveWithLimit()
@@ -569,20 +564,20 @@ namespace Tests
                     continue;
                 }
                 Solution exact = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue);
-                Assert.IsTrue(exact.IsBest);
+                Assert.IsTrue(exact.IsShortest);
                 foreach (long searchLimit in new long[] { 0, 1000, 100_000 })
                 {
                     Solution limited = SolveWithLimit(gameData, inventory, target, progressLevel, searchLimit);
                     if (limited.Actions.Count > 0)
                     {
                         AssertPlanWorks(gameData, inventory, target, progressLevel, limited.Actions);
-                        Assert.IsGreaterThanOrEqualTo(exact.Cost, limited.Cost);
+                        Assert.IsGreaterThanOrEqualTo(exact.Actions.Count, limited.Actions.Count);
                     }
-                    if (limited.IsBest)
+                    if (limited.IsShortest)
                     {
-                        Assert.AreEqual(exact.Cost, limited.Cost);
+                        Assert.HasCount(exact.Actions.Count, limited.Actions);
                     }
-                    unproven += limited.IsBest ? 0 : 1;
+                    unproven += limited.IsShortest ? 0 : 1;
                 }
             }
             // Guards against the limit never being reached, which would make this test pointless.
@@ -592,38 +587,37 @@ namespace Tests
 
         /// <summary>
         /// Solves with both of the Solver's exact searches together, which is what Solve does, and with each of them on its own (see SolverUtils.ExactSearch).
-        /// Every one of them must prove its plan to be the best, so all plans must cost the same, and all must work. Returns what Solve gives.
-        ///
-        /// The cost that the Solver reports must be what the plan costs when that is counted the way it is put in words (HardMonsters.SolverCost), with a hardness that is worked out here.
+        /// Every one of them must prove its plan to be the shortest, so all plans must be equally long, and all must work. Returns the plan that Solve gives.
         /// </summary>
-        private static Solution SolveEveryWay(GameData gameData, int[] hardness, Dictionary<Monster, int> inventory, Monster target, int progressLevel, string description)
+        private static List<GameAction> SolveEveryWay(GameData gameData, Dictionary<Monster, int> inventory, Monster target, int progressLevel, string description)
         {
             Solution solution = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue);
-            Assert.IsTrue(solution.IsBest, description);
+            Assert.IsTrue(solution.IsShortest, description);
             CollectionAssert.AreEqual(solution.Actions, Solve(gameData, inventory, target, progressLevel), description);
             foreach (ExactSearch exactSearch in new[] { ExactSearch.Both, ExactSearch.Labels, ExactSearch.WideLabels, ExactSearch.Counts })
             {
                 Solution other = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue, exactSearch);
-                Assert.IsTrue(other.IsBest, $"{description}, {exactSearch}");
-                Assert.AreEqual(solution.Cost, other.Cost, $"{description}, {exactSearch}");
-                Assert.AreEqual(HardMonsters.SolverCost(gameData, hardness, other.Actions, target), other.Cost, $"{description}, {exactSearch}");
-                Assert.AreEqual(other.Cost, other.Actions.Sum(action => GetActionCost(gameData, action, progressLevel)), $"{description}, {exactSearch}");
+                Assert.IsTrue(other.IsShortest, $"{description}, {exactSearch}");
+                Assert.HasCount(solution.Actions.Count, other.Actions, $"{description}, {exactSearch}");
                 if (other.Actions.Count > 0)
                 {
                     AssertPlanWorks(gameData, inventory, target, progressLevel, other.Actions);
                 }
-                // Knowing the cost of the answer must not change it (see SolveWithLimit).
-                Solution known = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue, solution.Cost, exactSearch);
-                Assert.IsTrue(known.IsBest, $"{description}, {exactSearch}, known cost");
-                CollectionAssert.AreEqual(other.Actions, known.Actions, $"{description}, {exactSearch}, known cost");
+                // Knowing the length of the answer must not change it (see SolveWithLimit).
+                Solution known = SolveWithLimit(gameData, inventory, target, progressLevel, long.MaxValue, solution.Actions.Count, exactSearch);
+                Assert.IsTrue(known.IsShortest, $"{description}, {exactSearch}, known length");
+                CollectionAssert.AreEqual(other.Actions, known.Actions, $"{description}, {exactSearch}, known length");
             }
-            return solution;
+            return solution.Actions;
         }
 
         /// <summary>
-        /// The exactness test. Generates small random games, and compares the Solver (see SolveEveryWay) against a search over every possible sequence of actions.
+        /// The exactness test. Generates small random games, and compares the Solver (see SolveEveryWay) against a breadth first search over every possible sequence of actions.
         /// The games are small enough for that search to be feasible, but have everything the real game has:
         /// specific and family based recipes, 4 ingredient recipes, Monsters that unlock later, Monsters that are hard to get, and inventories too small for what the cheapest plan wants.
+        ///
+        /// The Syntheses of that search are the ones that are left after those that take hard Monsters without needing to are dropped, and every game is also the check on that step:
+        /// what is left has to be what the rule says, with the rule and the hardness of the Monsters worked out here (HardMonsters.AssertSynthesesDropped).
         /// </summary>
         [TestMethod]
         public void TestSolveMatchesBruteForce()
@@ -633,14 +627,16 @@ namespace Tests
             int compared = 0;
             int nonTrivial = 0;
             int hardPlans = 0;
+            int prunedGames = 0;
             int longerPlans = 0;
-            int sparingPlans = 0;
+            int lostPlans = 0;
             for (int game = 0; game < 600; game++)
             {
                 GameData gameData = CreateRandomGame(random);
                 Monster[] monsters = gameData.MonsterIdToMonster;
-                int[] hardness = HardMonsters.ComputeHardness(gameData);
-                CollectionAssert.AreEqual(hardness, gameData.SolverIndex.Hardness, $"game {game}");
+                List<(int Result, int[] Ingredients)> allSyntheses = HardMonsters.AssertSynthesesDropped(gameData, $"game {game}");
+                List<(int Result, int[] Ingredients)> syntheses = HardMonsters.GetSyntheses(gameData.SolverIndex);
+                prunedGames += syntheses.Count < allSyntheses.Count ? 1 : 0;
                 for (int query = 0; query < 6; query++)
                 {
                     int progressLevel = random.Next(2);
@@ -657,40 +653,38 @@ namespace Tests
                     }
 
                     string description = $"game {game}, query {query}, target {target.Name}, level {progressLevel}, inventory [{string.Join(", ", inventory.Select(pair => $"{pair.Key.Name} x{pair.Value}"))}]";
-                    Solution solution = SolveEveryWay(gameData, hardness, inventory, target, progressLevel, description);
-                    List<GameAction> actions = solution.Actions;
-                    (int expected, int fewestActions) = BruteForce(gameData, hardness, inventory, target, progressLevel, MaxDepth);
+                    List<GameAction> actions = SolveEveryWay(gameData, inventory, target, progressLevel, description);
+                    int expected = BruteForce(gameData, syntheses, inventory, target, progressLevel, MaxDepth);
                     if (expected < 0)
                     {
                         Assert.IsTrue(actions.Count == 0 || actions.Count > MaxDepth, description);
                     }
-                    else if (actions.Count > MaxDepth)
-                    {
-                        // The best plan is longer than the search went. It still has to beat everything that the search did find.
-                        Assert.IsLessThan(expected, solution.Cost, description);
-                    }
                     else
                     {
-                        Assert.AreEqual(expected, solution.Cost, description);
+                        Assert.HasCount(expected, actions, description);
                         compared++;
-                        nonTrivial += actions.Count > 1 && inventory.Count > 0 ? 1 : 0;
+                        nonTrivial += expected > 1 && inventory.Count > 0 ? 1 : 0;
                         hardPlans += HardMonsters.CountHardAcquisitions(gameData, actions) > 0 ? 1 : 0;
-                        // The plans that the weights are there for: not the shortest one, because that one takes a hard acquisition more or uses up more of the player's hard Monsters.
-                        longerPlans += actions.Count > fewestActions ? 1 : 0;
-                        sparingPlans += actions.Count > fewestActions && HardMonsters.CountHardAcquisitions(gameData, actions) == 0 ? 1 : 0;
                     }
                     if (actions.Count > 0)
                     {
                         AssertPlanWorks(gameData, inventory, target, progressLevel, actions);
                     }
+                    // What the dropped Syntheses were good for: a shorter plan, or in a made up game like these a plan at all, where the other way to the Monster only opens up later.
+                    int withAll = syntheses.Count < allSyntheses.Count ? BruteForce(gameData, allSyntheses, inventory, target, progressLevel, MaxDepth) : expected;
+                    Assert.IsTrue(expected < 0 || (withAll >= 0 && withAll <= expected), description);
+                    longerPlans += withAll >= 0 && expected > withAll ? 1 : 0;
+                    lostPlans += withAll >= 0 && actions.Count == 0 ? 1 : 0;
                 }
             }
             // Guards against the generator degenerating into trivial cases.
             Assert.IsGreaterThan(1000, compared);
             Assert.IsGreaterThan(300, nonTrivial);
-            Assert.IsGreaterThan(100, hardPlans);
-            Assert.IsGreaterThan(20, longerPlans);
-            Assert.IsGreaterThan(5, sparingPlans);
+            Assert.IsGreaterThan(500, hardPlans);
+            Assert.IsGreaterThan(300, prunedGames);
+            Assert.IsGreaterThan(40, longerPlans);
+            // The rule does not promise that every Monster can still be made at every progress level, only the data of the real games does (TestHardSynthesesAreNotNeeded). These games show it.
+            Assert.IsGreaterThan(0, lostPlans);
         }
 
         /// <summary>
@@ -703,8 +697,7 @@ namespace Tests
         [DataRow(779, 60, 10, 14, 12, 25, 50, 8)]
         public void TestSolveMatchesExhaustivePlans(int seed, int games, int minMonsters, int maxMonsters, int scoutChance, int minSyntheses, int maxSyntheses, int maxOwnedTypes)
         {
-            // Room for 60 actions and 16 hard acquisitions. In these games most of what can be acquired is hard to get, so a long plan has many.
-            const int MaxPlanCost = 60 + (16 * HardAcquisitionWeight);
+            const int MaxCost = 60;
             Random random = new(seed);
             int compared = 0;
             int contended = 0;
@@ -714,8 +707,7 @@ namespace Tests
             {
                 GameData gameData = CreateRandomGame(random, minMonsters, maxMonsters, scoutChance, minSyntheses, maxSyntheses);
                 Monster[] monsters = gameData.MonsterIdToMonster;
-                int[] hardness = HardMonsters.ComputeHardness(gameData);
-                CollectionAssert.AreEqual(hardness, gameData.SolverIndex.Hardness, $"game {game}");
+                HardMonsters.AssertSynthesesDropped(gameData, $"game {game}");
                 for (int query = 0; query < 6; query++)
                 {
                     int progressLevel = random.Next(2);
@@ -732,22 +724,21 @@ namespace Tests
                     }
 
                     string description = $"game {game}, query {query}, target {target.Name}, level {progressLevel}, inventory [{string.Join(", ", inventory.Select(pair => $"{pair.Key.Name} x{pair.Value}"))}]";
-                    Solution solution = SolveEveryWay(gameData, hardness, inventory, target, progressLevel, description);
-                    List<GameAction> actions = solution.Actions;
-                    int expected = ExhaustivePlans(gameData, hardness, inventory, target, progressLevel, MaxPlanCost);
+                    List<GameAction> actions = SolveEveryWay(gameData, inventory, target, progressLevel, description);
+                    int expected = ExhaustivePlans(gameData, inventory, target, progressLevel, MaxCost);
                     if (expected < 0)
                     {
-                        Assert.IsTrue(actions.Count == 0 || solution.Cost > MaxPlanCost, description);
+                        Assert.IsTrue(actions.Count == 0 || actions.Count > MaxCost, description);
                     }
                     else
                     {
-                        Assert.AreEqual(expected, solution.Cost, description);
+                        Assert.HasCount(expected, actions, description);
                         compared++;
-                        longPlans += actions.Count >= 10 ? 1 : 0;
+                        longPlans += expected >= 10 ? 1 : 0;
                         hardPlans += HardMonsters.CountHardAcquisitions(gameData, actions) > 0 ? 1 : 0;
-                        // With a hundred times as many of every owned Monster, is the plan cheaper? Then the inventory was too small for what the cheapest plan wants.
+                        // With a hundred times as many of every owned Monster, is the plan shorter? Then the inventory was too small for what the cheapest plan wants.
                         Dictionary<Monster, int> plenty = inventory.ToDictionary(pair => pair.Key, pair => pair.Value * 100);
-                        contended += SolveWithLimit(gameData, plenty, target, progressLevel, long.MaxValue).Cost < expected ? 1 : 0;
+                        contended += Solve(gameData, plenty, target, progressLevel).Count < expected ? 1 : 0;
                     }
                     if (actions.Count > 0)
                     {
@@ -763,12 +754,11 @@ namespace Tests
         }
 
         /// <summary>
-        /// The lowest cost at which the target can be put in the inventory (counted per action, as the Solver reports it), or -1 if that costs more than maxCost.
-        /// Computed in a different way than BruteForce, that can handle much longer plans:
+        /// The fewest actions that put the target in the inventory, or -1 if that takes more than maxCost actions. Computed in a different way than BruteForce, that can handle much longer plans:
         /// for every Monster, collect every (cost, Monsters taken from the inventory) pair that some plan for that Monster has, until no new pairs turn up.
         /// The only pairs that are left out are the ones that are no better than another pair in any respect.
         /// </summary>
-        private static int ExhaustivePlans(GameData gameData, int[] hardness, Dictionary<Monster, int> inventory, Monster target, int progressLevel, int maxCost)
+        private static int ExhaustivePlans(GameData gameData, Dictionary<Monster, int> inventory, Monster target, int progressLevel, int maxCost)
         {
             int monsterCount = gameData.MonsterIdToMonster.Length;
             int[] owned = new int[monsterCount];
@@ -786,13 +776,13 @@ namespace Tests
                     used[monster.ID] = 1;
                     plans[monster.ID].Add((0, used));
                 }
-                if (HardMonsters.Acquisition(gameData, monster, progressLevel) is AcquireType acquireType)
+                if (Enum.GetValues<AcquireType>().Any(acquireType => CanAcquire(gameData, monster, acquireType, progressLevel)))
                 {
-                    plans[monster.ID].Add((HardMonsters.ActionCost(gameData, hardness, new AcquireAction(monster, acquireType)), new int[monsterCount]));
+                    plans[monster.ID].Add((1, new int[monsterCount]));
                 }
             }
-            List<(int Result, int[] Ingredients, int Cost)> synths = gameData.SynthIdToSynth
-                .Select(synth => (synth.Result.ID, synth.GetIngredients().Select(monster => monster.ID).ToArray(), HardMonsters.ActionCost(gameData, hardness, new SynthAction(synth))))
+            List<(int Result, int[] Ingredients)> synths = gameData.SynthIdToSynth
+                .Select(synth => (synth.Result.ID, synth.GetIngredients().Select(monster => monster.ID).ToArray()))
                 .ToList();
 
             static bool NoWorse((int Cost, int[] Used) a, (int Cost, int[] Used) b) => a.Cost <= b.Cost && a.Used.Zip(b.Used).All(pair => pair.First <= pair.Second);
@@ -801,10 +791,10 @@ namespace Tests
             while (changed)
             {
                 changed = false;
-                foreach ((int result, int[] ingredients, int synthCost) in synths)
+                foreach ((int result, int[] ingredients) in synths)
                 {
                     // Every way to pick one plan per ingredient, that the inventory allows.
-                    List<(int Cost, int[] Used)> combinations = [(synthCost, new int[monsterCount])];
+                    List<(int Cost, int[] Used)> combinations = [(1, new int[monsterCount])];
                     foreach (int ingredient in ingredients)
                     {
                         List<(int Cost, int[] Used)> extended = [];
@@ -836,20 +826,14 @@ namespace Tests
         }
 
         /// <summary>
-        /// The lowest cost at which at most maxDepth actions put the target in the inventory (counted per action, as the Solver reports it), found by trying everything, or -1 if no such list of actions does.
-        /// Also the length of the shortest list that does, whatever it costs: before hard acquisitions had a weight, that was the answer.
-        ///
-        /// The search goes one action deeper at a time. An inventory is looked at again when a later, longer way to get to it turns out to be cheaper.
+        /// The fewest actions that put the target in the inventory with a list of Syntheses, found by trying everything, or -1 if that takes more than maxDepth actions.
         /// </summary>
-        private static (int Cost, int FewestActions) BruteForce(GameData gameData, int[] hardness, Dictionary<Monster, int> inventory, Monster target, int progressLevel, int maxDepth)
+        private static int BruteForce(GameData gameData, List<(int Result, int[] Ingredients)> synths, Dictionary<Monster, int> inventory, Monster target, int progressLevel, int maxDepth)
         {
             int monsterCount = gameData.MonsterIdToMonster.Length;
-            List<(int Monster, int Cost)> acquirable = gameData.MonsterIdToMonster
-                .Where(monster => HardMonsters.Acquisition(gameData, monster, progressLevel) != null)
-                .Select(monster => (monster.ID, HardMonsters.ActionCost(gameData, hardness, new AcquireAction(monster, HardMonsters.Acquisition(gameData, monster, progressLevel)!.Value))))
-                .ToList();
-            List<(int Result, int[] Ingredients, int Cost)> synths = gameData.SynthIdToSynth
-                .Select(synth => (synth.Result.ID, synth.GetIngredients().Select(monster => monster.ID).ToArray(), HardMonsters.ActionCost(gameData, hardness, new SynthAction(synth))))
+            List<int> acquirable = gameData.MonsterIdToMonster
+                .Where(monster => Enum.GetValues<AcquireType>().Any(acquireType => CanAcquire(gameData, monster, acquireType, progressLevel)))
+                .Select(monster => monster.ID)
                 .ToList();
 
             byte[] start = new byte[monsterCount];
@@ -857,45 +841,27 @@ namespace Tests
             {
                 start[monster.ID] = (byte)count;
             }
-            // The lowest cost at which each inventory has been reached so far. Reaching it again later is only of interest at a lower cost.
-            Dictionary<string, int> reached = new() { [Convert.ToBase64String(start)] = 0 };
-            List<(byte[] State, int Cost)> frontier = [(start, 0)];
-            int best = int.MaxValue;
-            int fewestActions = -1;
+            HashSet<string> seen = [Convert.ToBase64String(start)];
+            List<byte[]> frontier = [start];
             for (int depth = 1; depth <= maxDepth; depth++)
             {
-                Dictionary<string, (byte[] State, int Cost)> next = [];
-
-                void Reach(byte[] child, int made, int cost)
+                List<byte[]> next = [];
+                foreach (byte[] state in frontier)
                 {
-                    if (made == target.ID)
+                    foreach (int monster in acquirable)
                     {
-                        // Costs only go up from here, so nothing that gets the target is worth going on from.
-                        best = Math.Min(best, cost);
-                        fewestActions = fewestActions < 0 ? depth : fewestActions;
-                        return;
-                    }
-                    string key = Convert.ToBase64String(child);
-                    if (cost < best && (!reached.TryGetValue(key, out int known) || cost < known))
-                    {
-                        reached[key] = cost;
-                        next[key] = (child, cost);
-                    }
-                }
-
-                foreach ((byte[] state, int cost) in frontier)
-                {
-                    if (cost >= best)
-                    {
-                        continue;
-                    }
-                    foreach ((int monster, int acquireCost) in acquirable)
-                    {
+                        if (monster == target.ID)
+                        {
+                            return depth;
+                        }
                         byte[] child = (byte[])state.Clone();
                         child[monster]++;
-                        Reach(child, monster, cost + acquireCost);
+                        if (seen.Add(Convert.ToBase64String(child)))
+                        {
+                            next.Add(child);
+                        }
                     }
-                    foreach ((int result, int[] ingredients, int synthCost) in synths)
+                    foreach ((int result, int[] ingredients) in synths)
                     {
                         byte[] child = (byte[])state.Clone();
                         bool possible = true;
@@ -912,13 +878,20 @@ namespace Tests
                         {
                             continue;
                         }
+                        if (result == target.ID)
+                        {
+                            return depth;
+                        }
                         child[result]++;
-                        Reach(child, result, cost + synthCost);
+                        if (seen.Add(Convert.ToBase64String(child)))
+                        {
+                            next.Add(child);
+                        }
                     }
                 }
-                frontier = next.Values.ToList();
+                frontier = next;
             }
-            return (best == int.MaxValue ? -1 : best, fewestActions);
+            return -1;
         }
 
         /// <summary>

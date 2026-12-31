@@ -31,8 +31,7 @@ namespace Yggdrasil.Main
         /// <param name="MonsterId">The Monster that the action adds to the inventory.</param>
         /// <param name="IngredientIds">The Monsters that a synthesis takes out of the inventory: 2 or 4, with a Monster that is needed twice listed twice. Empty for an acquisition.</param>
         /// <param name="MinPlusTotal">The plus values of the ingredients have to add up to at least this for the synthesis to work. 0 for nearly every synthesis: see SolverIndex.SynthMinPlusTotals.</param>
-        /// <param name="Cost">What the action counts for in the Solver's sum (SolverUtils.GetActionCost): 1, or far more for a hard acquisition and for a synthesis that uses up hard Monsters.</param>
-        public sealed record PlanStep(StepKind Kind, int MonsterId, int[] IngredientIds, int MinPlusTotal, int Cost);
+        public sealed record PlanStep(StepKind Kind, int MonsterId, int[] IngredientIds, int MinPlusTotal);
 
         /// <summary>
         /// What to solve.
@@ -42,22 +41,22 @@ namespace Yggdrasil.Main
         /// <param name="TargetId">The Monster that the player wants.</param>
         /// <param name="InventoryIds">The Monsters that the player has.</param>
         /// <param name="InventoryCounts">How many of each, in the same order.</param>
-        /// <param name="SearchLimit">See SolverUtils.SolveWithLimit. long.MaxValue to search until the plan is proven to be the best.</param>
-        /// <param name="KnownCost">
-        /// What the best plan costs (the costs of its steps, added up), for a caller that knows it, or SolverUtils.UnknownCost (see SolverUtils.SolveWithLimit).
-        /// The answer has the same steps either way. With a known cost it comes sooner, and it has to be the right cost.
+        /// <param name="SearchLimit">See SolverUtils.SolveWithLimit. long.MaxValue to search until the plan is proven to be the shortest.</param>
+        /// <param name="KnownLength">
+        /// The number of steps of the shortest plan, for a caller that knows it, or SolverUtils.UnknownLength (see SolverUtils.SolveWithLimit).
+        /// The answer has the same steps either way. With a known length it comes sooner, and it has to be the right length.
         /// </param>
-        public sealed record PlanRequest(Game Game, int ProgressLevel, int TargetId, int[] InventoryIds, int[] InventoryCounts, long SearchLimit, int KnownCost = UnknownCost);
+        public sealed record PlanRequest(Game Game, int ProgressLevel, int TargetId, int[] InventoryIds, int[] InventoryCounts, long SearchLimit, int KnownLength = UnknownLength);
 
         /// <summary>
         /// The answer to a PlanRequest.
         /// </summary>
         /// <param name="Steps">The actions, in the order in which the player has to do them. Empty if the target is owned, or if no plan was found.</param>
-        /// <param name="IsBest">True if Steps is proven to be the best plan: none costs less (or, when it is empty, the target is owned or cannot be had). False if the search limit was reached first.</param>
+        /// <param name="IsShortest">True if Steps is proven to be the shortest plan (or, when it is empty, that the target is owned or cannot be had). False if the search limit was reached first.</param>
         /// <param name="TargetOwned">True if the target is in the inventory.</param>
-        /// <param name="ScratchCost">What the best plan for the target costs with an empty inventory, or -1 if it cannot be had that way at this progress level.</param>
+        /// <param name="ScratchCost">The number of actions that the target would take with an empty inventory, or -1 if it cannot be had that way at this progress level.</param>
         /// <param name="UnlockLevel">Only for a target that is proven impossible to get: the first progress level at which it can be made from an empty inventory, or -1 if there is none.</param>
-        public sealed record PlanResponse(List<PlanStep> Steps, bool IsBest, bool TargetOwned, int ScratchCost, int UnlockLevel);
+        public sealed record PlanResponse(List<PlanStep> Steps, bool IsShortest, bool TargetOwned, int ScratchCost, int UnlockLevel);
 
         /// <summary>
         /// Solves a request. The GameData has to be the one of the request's game.
@@ -92,12 +91,12 @@ namespace Yggdrasil.Main
                 }
             }
 
-            Solution solution = SolveWithLimit(gameData, inventory, target, level, request.SearchLimit, request.KnownCost);
-            List<PlanStep> steps = solution.Actions.Select(action => ToStep(gameData, action, level)).ToList();
+            Solution solution = SolveWithLimit(gameData, inventory, target, level, request.SearchLimit, request.KnownLength);
+            List<PlanStep> steps = solution.Actions.Select(action => ToStep(gameData, action)).ToList();
             bool targetOwned = inventory.ContainsKey(target);
             int scratchCost = index.ScratchCosts[level][target.ID];
-            bool impossible = steps.Count == 0 && solution.IsBest && !targetOwned;
-            return new PlanResponse(steps, solution.IsBest, targetOwned, scratchCost == Unobtainable ? -1 : scratchCost, impossible ? GetUnlockLevel(gameData, target) : -1);
+            bool impossible = steps.Count == 0 && solution.IsShortest && !targetOwned;
+            return new PlanResponse(steps, solution.IsShortest, targetOwned, scratchCost == Unobtainable ? -1 : scratchCost, impossible ? GetUnlockLevel(gameData, target) : -1);
         }
 
         /// <summary>
@@ -130,10 +129,9 @@ namespace Yggdrasil.Main
             return low;
         }
 
-        public static PlanStep ToStep(GameData gameData, GameAction action, int progressLevel)
+        public static PlanStep ToStep(GameData gameData, GameAction action)
         {
             ArgumentNullException.ThrowIfNull(gameData);
-            int cost = GetActionCost(gameData, action, progressLevel);
             switch (action)
             {
                 case AcquireAction acquire:
@@ -143,17 +141,17 @@ namespace Yggdrasil.Main
                         AcquireType.Egg => StepKind.Egg,
                         _ => StepKind.Special,
                     };
-                    return new PlanStep(kind, acquire.Monster.ID, [], 0, cost);
+                    return new PlanStep(kind, acquire.Monster.ID, [], 0);
                 case SynthAction synth:
-                    return new PlanStep(StepKind.Synthesize, synth.Synthesis.Result.ID, synth.Synthesis.GetIngredients().Select(monster => monster.ID).ToArray(), gameData.SolverIndex.SynthMinPlusTotals.GetValueOrDefault(synth.Synthesis.ID), cost);
+                    return new PlanStep(StepKind.Synthesize, synth.Synthesis.Result.ID, synth.Synthesis.GetIngredients().Select(monster => monster.ID).ToArray(), gameData.SolverIndex.SynthMinPlusTotals.GetValueOrDefault(synth.Synthesis.ID));
                 default:
                     throw new ArgumentException("This kind of action is not known.", nameof(action));
             }
         }
 
         /// <summary>
-        /// True if the step is a hard acquisition: one that a plan only has where there is no way around it (see SolverIndexUtils.HardAcquisitionWeight).
-        /// This does not need the SolverIndex, so the web app's pages can ask.
+        /// True if the step is a hard acquisition: scouting a Monster that is hard to scout, hatching an egg, or obtaining a Monster by special means.
+        /// A plan only has one where its target cannot be made without it (see SolverIndexUtils.CreateSolverIndex). This does not need the SolverIndex, so the web app's pages can ask.
         /// </summary>
         public static bool IsHardAcquisition(GameData gameData, PlanStep step)
         {

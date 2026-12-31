@@ -1,6 +1,6 @@
-using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using Yggdrasil.Main;
 using static Yggdrasil.Main.GameDataUtils;
 using static Yggdrasil.Main.SolverIndexUtils;
@@ -9,8 +9,11 @@ using static Yggdrasil.Main.SolverUtils;
 namespace Tests
 {
     /// <summary>
-    /// What the tests need to know about hard acquisitions and hard Monsters, worked out here in the plainest way there is, and not with the Solver's own code:
+    /// What the tests need to know about hard acquisitions and hard Monsters, worked out here in the plainest way there is, and not with the code that they check:
     /// the tests compare the two.
+    ///
+    /// A SolverIndex is only taken for its list of Syntheses. That is the index of a game, or the one from before the Syntheses were dropped that take hard Monsters without needing to
+    /// (SolverIndexUtils.CreateSolverIndex with dropHardSyntheses false): what is left is checked against what was there.
     /// </summary>
     internal static class HardMonsters
     {
@@ -26,56 +29,129 @@ namespace Tests
             Acquisition(gameData, monster, progressLevel) is AcquireType acquireType && (acquireType != AcquireType.Scout || gameData.MonsterIdToIsHardToScout[monster.ID]);
 
         /// <summary>
-        /// The hardness of every Monster: the fewest hard acquisitions that making it out of nothing takes, with every location unlocked.
-        /// Found by going over all Syntheses again and again until nothing gets lower. A Monster that cannot be made at all gets the highest hardness that there is.
+        /// The Syntheses of an index, in their order: the IDs of the result and of the ingredients.
         /// </summary>
-        public static int[] ComputeHardness(GameData gameData)
+        public static List<(int Result, int[] Ingredients)> GetSyntheses(SolverIndex index)
+        {
+            List<(int Result, int[] Ingredients)> syntheses = new(index.SynthResults.Length);
+            for (int synthId = 0; synthId < index.SynthResults.Length; synthId++)
+            {
+                int start = index.SynthIngredientStarts[synthId];
+                int[] ingredients = new int[index.SynthIngredientStarts[synthId + 1] - start];
+                for (int i = 0; i < ingredients.Length; i++)
+                {
+                    ingredients[i] = index.SynthIngredients[start + i];
+                }
+                syntheses.Add((index.SynthResults[synthId], ingredients));
+            }
+            return syntheses;
+        }
+
+        /// <summary>
+        /// A Synthesis as one line of text, for comparing lists of them.
+        /// </summary>
+        public static string Describe((int Result, int[] Ingredients) synthesis) => $"{synthesis.Result} = {string.Join(" + ", synthesis.Ingredients)}";
+
+        /// <summary>
+        /// The hardness of every Monster: the fewest hard acquisitions that making it out of nothing takes, with every location unlocked.
+        /// Found by going over all Syntheses again and again until nothing gets lower. Unobtainable for a Monster that cannot be made at all.
+        /// </summary>
+        public static int[] ComputeHardness(GameData gameData, List<(int Result, int[] Ingredients)> syntheses)
         {
             Monster[] monsters = gameData.MonsterIdToMonster;
             int lastLevel = gameData.Locations.Length - 1;
             int[] hardness = new int[monsters.Length];
             foreach (Monster monster in monsters)
             {
-                hardness[monster.ID] = lastLevel < 0 || Acquisition(gameData, monster, lastLevel) == null ? int.MaxValue : IsHardToAcquire(gameData, monster, lastLevel) ? 1 : 0;
+                hardness[monster.ID] = lastLevel < 0 || Acquisition(gameData, monster, lastLevel) == null ? Unobtainable : IsHardToAcquire(gameData, monster, lastLevel) ? 1 : 0;
             }
-            List<(int Result, int[] Ingredients)> synths = gameData.SynthIdToSynth
-                .Select(synth => (synth.Result.ID, synth.GetIngredients().Select(monster => monster.ID).ToArray()))
-                .ToList();
             bool changed = true;
             while (changed)
             {
                 changed = false;
-                foreach ((int result, int[] ingredients) in synths)
+                foreach ((int result, int[] ingredients) in syntheses)
                 {
-                    if (ingredients.All(ingredient => hardness[ingredient] != int.MaxValue) && ingredients.Sum(ingredient => (long)hardness[ingredient]) < hardness[result])
+                    long sum = GetIngredientHardness(ingredients, hardness);
+                    if (sum < hardness[result])
                     {
-                        hardness[result] = ingredients.Sum(ingredient => hardness[ingredient]);
+                        hardness[result] = (int)sum;
                         changed = true;
                     }
                 }
             }
-            int highest = hardness.Where(value => value != int.MaxValue).DefaultIfEmpty(0).Max();
-            return hardness.Select(value => value == int.MaxValue ? highest : value).ToArray();
+            return hardness;
         }
 
         /// <summary>
-        /// For every Monster, the best that can be done with an empty inventory at a progress level when hard acquisitions are avoided at any price:
-        /// the fewest hard acquisitions, and the fewest actions that a plan with that many hard acquisitions takes. Null for a Monster that cannot be had.
-        /// The two numbers are kept apart and compared one after the other, so no weight comes into it. A hard acquisition can also be given a weight in actions (weight > 0),
-        /// which turns the pair into what a Solver that weighs them would find: (hard acquisitions, actions) of the plan with the lowest actions + weight * hard acquisitions.
+        /// The hardness of the ingredients of a Synthesis, added up. long.MaxValue if one of them cannot be made at all.
         /// </summary>
-        public static (int Hard, int Actions)?[] FromScratch(GameData gameData, int progressLevel, int weight = 0)
+        public static long GetIngredientHardness(int[] ingredients, int[] hardness) =>
+            ingredients.Any(ingredient => hardness[ingredient] == Unobtainable) ? long.MaxValue : ingredients.Sum(ingredient => (long)hardness[ingredient]);
+
+        /// <summary>
+        /// The rule by which Syntheses are dropped, as a sentence: of the Syntheses that make a Monster, the ones stay whose ingredients are the least hard, added up.
+        /// Returns the ones that stay, in their order.
+        /// </summary>
+        public static List<(int Result, int[] Ingredients)> KeepLeastHard(List<(int Result, int[] Ingredients)> syntheses, int[] hardness)
         {
-            SolverIndex index = gameData.SolverIndex;
+            Dictionary<int, long> leastByResult = [];
+            foreach ((int result, int[] ingredients) in syntheses)
+            {
+                long sum = GetIngredientHardness(ingredients, hardness);
+                leastByResult[result] = leastByResult.TryGetValue(result, out long least) && least < sum ? least : sum;
+            }
+            return syntheses.Where(synthesis => GetIngredientHardness(synthesis.Ingredients, hardness) == leastByResult[synthesis.Result]).ToList();
+        }
+
+        /// <summary>
+        /// Checks what SolverIndexUtils.CreateSolverIndex leaves of a game's Syntheses against the rule as it is put here: how hard every Monster is, and which Syntheses stay.
+        /// Returns the Syntheses from before any were dropped.
+        /// </summary>
+        public static List<(int Result, int[] Ingredients)> AssertSynthesesDropped(GameData gameData, string description)
+        {
+            SolverIndex all = CreateSolverIndex(gameData, dropHardSyntheses: false);
+            List<(int Result, int[] Ingredients)> before = GetSyntheses(all);
+            int[] hardness = ComputeHardness(gameData, before);
+            CollectionAssert.AreEqual(hardness, all.Hardness, description);
+            // No Monster is harder to make with what is left.
+            CollectionAssert.AreEqual(hardness, gameData.SolverIndex.Hardness, description);
+            CollectionAssert.AreEqual(KeepLeastHard(before, hardness).Select(Describe).ToList(), GetSyntheses(gameData.SolverIndex).Select(Describe).ToList(), description);
+            return before;
+        }
+
+        // Per list of Syntheses, for every Monster the positions of the Syntheses that it is an ingredient of. FromScratch is called for one list at every progress level.
+        private static readonly ConditionalWeakTable<List<(int Result, int[] Ingredients)>, List<int>[]> s_usedIn = [];
+
+        /// <summary>
+        /// For every Monster, the best that can be done with an empty inventory at a progress level with a list of Syntheses, as (hard acquisitions, actions). Null for a Monster that cannot be had.
+        /// "Best" is one of two things, and the two numbers are always kept apart and compared one after the other:
+        /// - Hard acquisitions avoided at any price: the fewest hard acquisitions, and the fewest actions that a plan with that many takes.
+        /// - shortestFirst: the fewest actions, as the Solver looks for them, and of the plans that are that short the one with the MOST hard acquisitions.
+        ///   That is the worst that a Solver can do which only counts actions.
+        /// </summary>
+        public static (int Hard, int Actions)?[] FromScratch(GameData gameData, List<(int Result, int[] Ingredients)> syntheses, int progressLevel, bool shortestFirst = false)
+        {
             Monster[] monsters = gameData.MonsterIdToMonster;
             int monsterCount = monsters.Length;
             (int Hard, int Actions)?[] best = new (int Hard, int Actions)?[monsterCount];
             bool[] finalized = new bool[monsterCount];
+            List<int>[] usedIn = s_usedIn.GetValue(syntheses, list =>
+            {
+                List<int>[] lists = Enumerable.Range(0, monsterCount).Select(_ => new List<int>()).ToArray();
+                for (int i = 0; i < list.Count; i++)
+                {
+                    foreach (int ingredient in list[i].Ingredients.Distinct())
+                    {
+                        lists[ingredient].Add(i);
+                    }
+                }
+                return lists;
+            });
 
-            // Lower is better: hard acquisitions first, or the weighted sum.
-            bool Better((int Hard, int Actions) a, (int Hard, int Actions) b) => weight > 0
-                ? a.Actions + ((long)weight * a.Hard) < b.Actions + ((long)weight * b.Hard)
-                : a.Hard != b.Hard ? a.Hard < b.Hard : a.Actions < b.Actions;
+            // True if a is the better of the two.
+            bool Better((int Hard, int Actions) a, (int Hard, int Actions) b) => shortestFirst
+                ? (a.Actions != b.Actions ? a.Actions < b.Actions : a.Hard > b.Hard)
+                : (a.Hard != b.Hard ? a.Hard < b.Hard : a.Actions < b.Actions);
 
             foreach (Monster monster in monsters)
             {
@@ -84,6 +160,7 @@ namespace Tests
                     best[monster.ID] = (IsHardToAcquire(gameData, monster, progressLevel) ? 1 : 0, 1);
                 }
             }
+            // The best Monster that is not final yet can get no better: whatever it could still be made from is no better than it, and a Synthesis adds an action to that.
             while (true)
             {
                 int next = -1;
@@ -99,24 +176,23 @@ namespace Tests
                     break;
                 }
                 finalized[next] = true;
-                for (int i = index.UsedInStarts[next]; i < index.UsedInStarts[next + 1]; i++)
+                foreach (int i in usedIn[next])
                 {
-                    int synthId = index.UsedIn[i];
-                    int result = index.SynthResults[synthId];
+                    (int result, int[] ingredients) = syntheses[i];
                     if (finalized[result])
                     {
                         continue;
                     }
                     (int Hard, int Actions) total = (0, 1);
                     bool ready = true;
-                    for (int j = index.SynthIngredientStarts[synthId]; j < index.SynthIngredientStarts[synthId + 1] && ready; j++)
+                    foreach (int ingredient in ingredients)
                     {
-                        int ingredient = index.SynthIngredients[j];
-                        ready = finalized[ingredient];
-                        if (ready)
+                        if (!finalized[ingredient])
                         {
-                            total = (total.Hard + best[ingredient]!.Value.Hard, total.Actions + best[ingredient]!.Value.Actions);
+                            ready = false;
+                            break;
                         }
+                        total = (total.Hard + best[ingredient]!.Value.Hard, total.Actions + best[ingredient]!.Value.Actions);
                     }
                     if (ready && (best[result] is not (int, int) known || Better(total, known)))
                     {
@@ -156,37 +232,5 @@ namespace Tests
             }
             return balance.Where(pair => pair.Value > 0).ToDictionary(pair => pair.Key, pair => pair.Value);
         }
-
-        /// <summary>
-        /// What a plan costs, the way SolverIndexUtils.HardAcquisitionWeight puts it in words:
-        /// its actions, plus the weight of its hard acquisitions, plus the weight of the hardness of the Monsters that it takes out of the inventory.
-        /// </summary>
-        public static long PlanCost(GameData gameData, int[] hardness, List<GameAction> actions, Monster target)
-        {
-            long cost = actions.Count + ((long)HardAcquisitionWeight * CountHardAcquisitions(gameData, actions));
-            foreach ((Monster monster, int count) in UsedUp(actions, target))
-            {
-                cost += (long)HardnessWeight * hardness[monster.ID] * count;
-            }
-            return cost;
-        }
-
-        /// <summary>
-        /// What the Solver reports as the cost of a plan that costs PlanCost: the same, less the weight of the target's hardness, which no plan for that target can do anything about.
-        /// </summary>
-        public static long SolverCost(GameData gameData, int[] hardness, List<GameAction> actions, Monster target) =>
-            actions.Count == 0 ? 0 : PlanCost(gameData, hardness, actions, target) - ((long)HardnessWeight * hardness[target.ID]);
-
-        /// <summary>
-        /// What one action costs when costs are counted per action (SolverUtils.GetActionCost), from the hardness of the Monsters involved.
-        /// </summary>
-        public static int ActionCost(GameData gameData, int[] hardness, GameAction action) => action switch
-        {
-            AcquireAction acquire => acquire.AcquireType != AcquireType.Scout || gameData.MonsterIdToIsHardToScout[acquire.Monster.ID]
-                ? 1 + HardAcquisitionWeight - (HardnessWeight * hardness[acquire.Monster.ID])
-                : 1,
-            SynthAction synth => 1 + (HardnessWeight * (synth.Synthesis.GetIngredients().Sum(monster => hardness[monster.ID]) - hardness[synth.Synthesis.Result.ID])),
-            _ => throw new ArgumentException("This kind of action is not known.", nameof(action)),
-        };
     }
 }
