@@ -2,7 +2,7 @@
 
 A synthesis planner for **Dragon Quest Monsters: The Dark Prince** (DQM3) and **Dragon Quest Monsters: The Withered World** (DQM4).
 
-Tell it which monsters you have, how far you are in the game and which monster you want. It answers with the shortest list of steps (scout this, hatch that, synthesize these two) that gets you there, and proves that no shorter list exists.
+Tell it which monsters you have, how far you are in the game and which monster you want. It answers with the best list of steps (scout this, hatch that, synthesize these two) that gets you there, and proves that no better list exists. Best means: it stays away from monsters that are hard to get (metal slimes, and monsters that only come from an egg or in a special way) wherever there is another way, and of the lists that do, it is the shortest.
 
 **Use it here: <https://mitch092.github.io/Yggdrasil/>**
 
@@ -17,7 +17,7 @@ Everything runs in the browser. There is no server, and nothing you enter leaves
 
 ## How it works
 
-- `Yggdrasil/` is a class library with the game data (json, embedded) and the solver. `SolverUtils.Solve` is a pure function that returns a shortest plan; see the comments in `Main/SolverUtils.cs` for how, and why the answer is exact.
+- `Yggdrasil/` is a class library with the game data (json, embedded) and the solver. `SolverUtils.Solve` is a pure function that returns the best plan; see the comments in `Main/SolverUtils.cs` for how, and why the answer is exact.
 - `WebApp/` is a Blazor WebAssembly app. The solver runs in a web worker, so the page never waits for it. Changes go into a channel that holds one job (a newer one replaces a waiting one), and a single loop feeds the solver from it.
 - `Tests/` checks the data against exact counts and the solver against brute-force searches.
 

@@ -5,6 +5,7 @@ using Yggdrasil.Json;
 using Yggdrasil.Main;
 using static Yggdrasil.Main.GameDataUtils;
 using static Yggdrasil.Main.PlannerUtils;
+using static Yggdrasil.Main.SolverIndexUtils;
 using static Yggdrasil.Main.SolverUtils;
 
 namespace Tests
@@ -81,6 +82,31 @@ namespace Tests
         }
 
         /// <summary>
+        /// The Monsters that are hard to scout are the three metal slimes, in both games. Each has to be a Monster of the game that can be scouted somewhere, or its row would do nothing.
+        /// </summary>
+        [TestMethod]
+        [DataRow(Game.Dqm3)]
+        [DataRow(Game.Dqm4)]
+        public void TestHardToScout(Game game)
+        {
+            GameData gameData = GetData(game);
+            List<string> names = HardToScoutJsonUtils.GetHardToScoutJson(game).Select(row => row.Monster).ToList();
+            Assert.AreEqual("Metal Slime | Liquid Metal Slime | Metal King Slime", string.Join(" | ", names));
+            foreach (string name in names)
+            {
+                Monster monster = gameData.MonsterNameToMonster[name];
+                Assert.IsTrue(gameData.MonsterIdToIsHardToScout[monster.ID], name);
+                Assert.IsNotEmpty(gameData.MonsterIdToScoutSpots[monster.ID], name);
+                Assert.IsTrue(gameData.IsHardAcquisition(monster, AcquireType.Scout), name);
+            }
+            Assert.AreEqual(names.Count, gameData.MonsterIdToIsHardToScout.Count(isHard => isHard));
+            Monster slime = gameData.MonsterNameToMonster["Slime"];
+            Assert.IsFalse(gameData.IsHardAcquisition(slime, AcquireType.Scout));
+            Assert.IsTrue(gameData.IsHardAcquisition(slime, AcquireType.Egg));
+            Assert.IsTrue(gameData.IsHardAcquisition(slime, AcquireType.Special));
+        }
+
+        /// <summary>
         /// Every location of the progression table has to be a location of the game, or nothing could be scouted there.
         /// </summary>
         [TestMethod]
@@ -96,8 +122,8 @@ namespace Tests
         }
 
         [TestMethod]
-        [DataRow(Game.Dqm3, 526, 714, 144821, 35)]
-        [DataRow(Game.Dqm4, 580, 850, 176756, 38)]
+        [DataRow(Game.Dqm3, 526, 714, 157012, 35)]
+        [DataRow(Game.Dqm4, 580, 850, 182246, 38)]
         public void TestGetGameData(Game game, int monsters, int recipes, int syntheses, int locations)
         {
             GameData gameData = GetData(game);
@@ -141,6 +167,139 @@ namespace Tests
             Assert.AreEqual(scoutable, gameData.MonsterIdToScoutSpots.Count(spots => spots.Length > 0));
             // With everything unlocked, every Monster of both games can be had.
             Assert.DoesNotContain(SolverIndexUtils.Unobtainable, gameData.SolverIndex.ScratchCosts[lastLevel]);
+        }
+
+        /// <summary>
+        /// The hard Monsters: the ones that cannot be made out of nothing without a hard acquisition (scouting a metal slime, hatching an egg-only Monster, obtaining a Monster by special means),
+        /// however far the player has come. The hardness of a Monster is how many of those it takes at the least.
+        /// The Monsters that the player named as examples of hard ones are hard, and what they are made from besides is not.
+        /// </summary>
+        [TestMethod]
+        [DataRow(Game.Dqm3, 65, 5, "Metal Slime=1 | Liquid Metal Slime=1 | Metal King Slime=1 | Gem slime=1 | Emperor Slime=1 | Grandpa Slime=2 | Fuzzy=1 | Ethereal Serpent=1 | Estark=5 | King Slime=0 | Slime=0 | Balhib=0")]
+        [DataRow(Game.Dqm4, 39, 9, "Metal Slime=1 | Liquid Metal Slime=1 | Metal King Slime=1 | Gem Slime=1 | Emperor Slime=1 | Grandpa Slime=2 | Family Knight=1 | Lucifus, Eagle of Death=9 | King Slime=0 | Slime=0 | Balhib=0")]
+        public void TestHardness(Game game, int hardMonsters, int highest, string examples)
+        {
+            GameData gameData = GetData(game);
+            int[] hardness = gameData.SolverIndex.Hardness;
+            CollectionAssert.AreEqual(HardMonsters.ComputeHardness(gameData), hardness);
+            Assert.AreEqual(hardMonsters, hardness.Count(value => value > 0));
+            Assert.AreEqual(highest, hardness.Max());
+            IEnumerable<string> names = examples.Split(" | ").Select(example => example[..example.LastIndexOf('=')]);
+            Assert.AreEqual(examples, string.Join(" | ", names.Select(name => $"{name}={hardness[gameData.MonsterNameToMonster[name].ID]}")));
+
+            // A Monster that is acquired by a hard acquisition, and cannot be made in any other way, has a hardness of exactly 1. One that is scouted like any other has none.
+            int lastLevel = gameData.Locations.Length - 1;
+            SolverIndex index = gameData.SolverIndex;
+            foreach (Monster monster in gameData.MonsterIdToMonster)
+            {
+                if (gameData.GetAcquireType(monster, lastLevel) is AcquireType acquireType)
+                {
+                    bool isHard = gameData.IsHardAcquisition(monster, acquireType);
+                    Assert.AreEqual(isHard, index.IsHardAcquisition(lastLevel, monster.ID), monster.Name);
+                    Assert.AreEqual(!isHard, index.IsEasyAcquisition(lastLevel, monster.ID), monster.Name);
+                    Assert.AreEqual(isHard ? 1 : 0, hardness[monster.ID], monster.Name);
+                    Assert.AreEqual(isHard ? 1 + HardAcquisitionWeight - HardnessWeight : 1, index.GetAcquireCost(lastLevel, monster.ID), monster.Name);
+                }
+                else
+                {
+                    Assert.IsFalse(index.IsHardAcquisition(lastLevel, monster.ID), monster.Name);
+                    Assert.IsFalse(index.IsEasyAcquisition(lastLevel, monster.ID), monster.Name);
+                }
+            }
+            // No Synthesis makes a Monster harder than its ingredients are together, so no Synthesis costs less than 1.
+            for (int synthId = 0; synthId < index.SynthResults.Length; synthId++)
+            {
+                Assert.IsGreaterThanOrEqualTo(1, index.GetSynthCost(synthId));
+            }
+        }
+
+        /// <summary>
+        /// The weights that keep plans away from hard Monsters (SolverIndexUtils.HardAcquisitionWeight) are far heavier than anything that they are weighed against, and the Solver can still count with them.
+        /// These are facts about the data of the games, like the counts in the other tests: if the data changes them, the weights have to be looked at again.
+        /// </summary>
+        [TestMethod]
+        [DataRow(Game.Dqm3, 39537, 10, 4, 31)]
+        [DataRow(Game.Dqm4, 147729, 36, 24, 25)]
+        public void TestHardWeights(Game game, int highestCost, int mostHardAcquisitions, int mostActionsForOne, int mostSavedPerHardness)
+        {
+            GameData gameData = GetData(game);
+            SolverIndex index = gameData.SolverIndex;
+            int[] hardness = index.Hardness;
+            int costliest = 0;
+            int hardest = 0;
+            long mostSaved = 0;
+            bool lighterIsTooLight = false;
+            for (int level = 0; level < gameData.Locations.Length; level++)
+            {
+                // What every Monster takes when hard acquisitions are avoided at any price, and what it takes when a hard acquisition weighs a number of actions.
+                // With the weight at mostActionsForOne those cost the same: doing without one hard acquisition never takes more actions than that. With one less they do not.
+                (int Hard, int Actions)?[] best = HardMonsters.FromScratch(gameData, level);
+                (int Hard, int Actions)?[] weighed = HardMonsters.FromScratch(gameData, level, mostActionsForOne);
+                (int Hard, int Actions)?[] lighter = HardMonsters.FromScratch(gameData, level, mostActionsForOne - 1);
+
+                // The Solver's searches count costs below SolverUtils.MaxCost. Every from-scratch cost is, with room to spare.
+                int[] scratchCosts = index.ScratchCosts[level];
+                foreach (Monster monster in gameData.MonsterIdToMonster)
+                {
+                    if (best[monster.ID] is (int hard, int actions))
+                    {
+                        Assert.AreEqual(actions + (hard * mostActionsForOne), weighed[monster.ID]!.Value.Actions + (weighed[monster.ID]!.Value.Hard * mostActionsForOne), $"{monster.Name} at level {level}");
+                        lighterIsTooLight |= lighter[monster.ID]!.Value.Actions + (lighter[monster.ID]!.Value.Hard * (mostActionsForOne - 1)) < actions + (hard * (mostActionsForOne - 1));
+                        Assert.AreEqual(actions + (hard * HardAcquisitionWeight) - (hardness[monster.ID] * HardnessWeight), scratchCosts[monster.ID], $"{monster.Name} at level {level}");
+                        costliest = Math.Max(costliest, scratchCosts[monster.ID]);
+                        hardest = Math.Max(hardest, hard);
+                    }
+                    else
+                    {
+                        Assert.AreEqual(Unobtainable, scratchCosts[monster.ID], $"{monster.Name} at level {level}");
+                    }
+                }
+
+                // What a player's own hard Monsters could save in actions alone: a Synthesis with hard ingredients, whose result needs no fewer hard acquisitions without them.
+                // If the player has those ingredients, the Synthesis is a shortcut. Per unit of hardness that it uses up, no shortcut saves more than a few actions.
+                for (int synthId = 0; synthId < index.SynthResults.Length; synthId++)
+                {
+                    if (best[index.SynthResults[synthId]] is not (int resultHard, int resultActions))
+                    {
+                        continue;
+                    }
+                    int usedUp = 0;
+                    int otherHard = 0;
+                    int otherActions = 0;
+                    bool possible = true;
+                    for (int i = index.SynthIngredientStarts[synthId]; i < index.SynthIngredientStarts[synthId + 1] && possible; i++)
+                    {
+                        int ingredient = index.SynthIngredients[i];
+                        if (hardness[ingredient] > 0)
+                        {
+                            usedUp += hardness[ingredient];
+                        }
+                        else if (best[ingredient] is (int hard, int actions))
+                        {
+                            otherHard += hard;
+                            otherActions += actions;
+                        }
+                        else
+                        {
+                            possible = false;
+                        }
+                    }
+                    if (possible && usedUp > 0 && resultHard == otherHard)
+                    {
+                        // Rounded up.
+                        mostSaved = Math.Max(mostSaved, (resultActions - 1 - otherActions + usedUp - 1) / usedUp);
+                    }
+                }
+            }
+            Assert.AreEqual(highestCost, costliest);
+            Assert.AreEqual(mostHardAcquisitions, hardest);
+            Assert.IsLessThan(MaxCost * 2 / 3, costliest);
+            Assert.IsTrue(lighterIsTooLight);
+            Assert.IsGreaterThan(8 * mostActionsForOne, HardAcquisitionWeight);
+            Assert.AreEqual(mostSavedPerHardness, mostSaved);
+            Assert.IsGreaterThan(8 * mostSavedPerHardness, HardnessWeight);
+            // Using up a hard Monster that the player has is always better than getting another one.
+            Assert.IsGreaterThan(HardnessWeight, HardAcquisitionWeight);
         }
 
         /// <summary>
@@ -243,12 +402,12 @@ namespace Tests
                 .Select(i => gamedata.SynthIdToSynth[index.ProducedBy[i]])
                 .Where(synth => synth.GetIngredients().Contains(phantomFencer))
                 .ToList();
-            // An egg-only Monster is left out as an ingredient, because Harmour can be made without one.
+            // That includes the Material Monsters that only hatch from eggs. A plan stays away from those where it can, but a player who has one can use it.
             int lastLevel = gamedata.Locations.Length - 1;
-            int expected = gamedata.MonsterIdToMonster.Count(monster => monster.Family == FamilyType.Material && monster.Rank <= phantomFencer.Rank && monster.Name != "Harmour"
-                && gamedata.GetAcquireType(monster, lastLevel) != AcquireType.Egg);
+            int expected = gamedata.MonsterIdToMonster.Count(monster => monster.Family == FamilyType.Material && monster.Rank <= phantomFencer.Rank && monster.Name != "Harmour");
             Assert.HasCount(expected, withFencer);
             Assert.IsGreaterThan(1, expected);
+            Assert.IsTrue(withFencer.Any(synth => synth.GetIngredients().Any(monster => gamedata.GetAcquireType(monster, lastLevel) == AcquireType.Egg)));
         }
 
         /// <summary>
@@ -355,64 +514,78 @@ namespace Tests
             GameData gameData = GetData(Game.Dqm4);
             Monster lucifus = gameData.MonsterNameToMonster["Lucifus, Eagle of Death"];
             Solution solution = SolverUtils.SolveWithLimit(gameData, [], lucifus, gameData.Locations.Length - 1, long.MaxValue);
-            Assert.IsTrue(solution.IsShortest);
+            Assert.IsTrue(solution.IsBest);
             Assert.HasCount(1205, solution.Actions);
+            // Nine Metal King Slimes go into it, and there is no way around any of them.
+            Assert.AreEqual(9, HardMonsters.CountHardAcquisitions(gameData, solution.Actions));
+            Assert.AreEqual(1205 + (9 * HardAcquisitionWeight) - (9 * HardnessWeight), solution.Cost);
             Assert.AreEqual(new AcquireAction(gameData.MonsterNameToMonster["Slime"], AcquireType.Scout), SolverUtils.Solve(gameData, [], gameData.MonsterNameToMonster["Slime"], 0).Single());
         }
 
         /// <summary>
         /// A plan as the web app gets it: json in, json out. Doing its steps one by one must end with the target in the inventory,
-        /// and after every step the plan for what is left must be exactly one step shorter.
-        /// The web app passes that length along when it asks for the plan after a step, which must not change the answer.
+        /// and after every step the plan for what is left must be exactly that step shorter, and cost what the plan cost less the cost of the step.
+        /// The web app passes that cost along when it asks for the plan after a step, which must not change the answer.
+        /// The second and third rows are plans with hard acquisitions in them, which cost far more than their number of steps.
         /// </summary>
         [TestMethod]
-        [DataRow(Game.Dqm3, "King Slime", 3)]
-        [DataRow(Game.Dqm3, "Nokturnus", 34)]
-        [DataRow(Game.Dqm4, "King Slime", 4)]
-        public void TestPlanStepByStep(Game game, string targetName, int progressLevel)
+        [DataRow(Game.Dqm3, "King Slime", 3, 0)]
+        [DataRow(Game.Dqm3, "Nokturnus", 34, 4)]
+        [DataRow(Game.Dqm3, "Grandpa Slime", 34, 2)]
+        [DataRow(Game.Dqm4, "King Slime", 4, 0)]
+        public void TestPlanStepByStep(Game game, string targetName, int progressLevel, int hardAcquisitions)
         {
             GameData gameData = GetData(game);
             Monster target = gameData.MonsterNameToMonster[targetName];
             Dictionary<int, int> inventory = new() { [gameData.MonsterNameToMonster["Slime"].ID] = 2, [gameData.MonsterNameToMonster["Dracky"].ID] = 1 };
 
-            PlanResponse Solve(Dictionary<int, int> owned, int knownLength = SolverUtils.UnknownLength)
+            PlanResponse Solve(Dictionary<int, int> owned, int knownCost = SolverUtils.UnknownCost)
             {
-                PlanRequest request = new(game, progressLevel, target.ID, owned.Keys.ToArray(), owned.Values.ToArray(), long.MaxValue, knownLength);
+                PlanRequest request = new(game, progressLevel, target.ID, owned.Keys.ToArray(), owned.Values.ToArray(), long.MaxValue, knownCost);
                 PlanRequest? sent = RequestFromJson(ToJson(request));
                 Assert.IsNotNull(sent);
-                Assert.AreEqual(knownLength, sent.KnownLength);
+                Assert.AreEqual(knownCost, sent.KnownCost);
                 PlanResponse? received = ResponseFromJson(ToJson(Plan(gameData, sent)));
                 Assert.IsNotNull(received);
                 return received;
             }
 
-            static string Describe(PlanStep step) => $"{step.Kind} {step.MonsterId} [{string.Join(",", step.IngredientIds)}] +{step.MinPlusTotal}";
+            static string Describe(PlanStep step) => $"{step.Kind} {step.MonsterId} [{string.Join(",", step.IngredientIds)}] +{step.MinPlusTotal} at {step.Cost}";
+
+            bool IsHard(PlanStep step) => step.Kind is StepKind.Egg or StepKind.Special || (step.Kind == StepKind.Scout && gameData.MonsterIdToIsHardToScout[step.MonsterId]);
 
             PlanResponse plan = Solve(inventory);
-            Assert.IsTrue(plan.IsShortest);
+            Assert.IsTrue(plan.IsBest);
             Assert.IsFalse(plan.TargetOwned);
             Assert.IsNotEmpty(plan.Steps);
             Assert.AreEqual(gameData.SolverIndex.ScratchCosts[progressLevel][target.ID], plan.ScratchCost);
-            Assert.IsLessThanOrEqualTo(plan.ScratchCost, plan.Steps.Count);
+            Assert.IsLessThanOrEqualTo(plan.ScratchCost, plan.Steps.Sum(step => step.Cost));
             Assert.AreEqual(-1, plan.UnlockLevel);
+            Assert.AreEqual(hardAcquisitions, plan.Steps.Count(IsHard));
 
             int left = plan.Steps.Count;
+            int cost = plan.Steps.Sum(step => step.Cost);
             while (left > 0)
             {
                 PlanStep step = plan.Steps[0];
                 Assert.IsTrue(step.Kind == StepKind.Synthesize ? step.IngredientIds.Length is 2 or 4 : step.IngredientIds.Length == 0);
+                // An ordinary step costs 1, and a hard acquisition thousands.
+                Assert.IsTrue(IsHard(step) ? step.Cost > HardnessWeight : step.Cost >= 1);
                 Dictionary<int, int>? next = ApplyStep(inventory, step);
                 Assert.IsNotNull(next);
                 inventory = next;
                 plan = Solve(inventory);
                 left--;
+                cost -= step.Cost;
                 Assert.HasCount(left, plan.Steps);
-                Assert.IsTrue(plan.IsShortest);
-                PlanResponse known = Solve(inventory, left);
-                Assert.IsTrue(known.IsShortest);
+                Assert.AreEqual(cost, plan.Steps.Sum(planStep => planStep.Cost));
+                Assert.IsTrue(plan.IsBest);
+                PlanResponse known = Solve(inventory, cost);
+                Assert.IsTrue(known.IsBest);
                 Assert.AreEqual(plan.TargetOwned, known.TargetOwned);
                 CollectionAssert.AreEqual(plan.Steps.Select(Describe).ToList(), known.Steps.Select(Describe).ToList());
             }
+            Assert.AreEqual(0, cost);
             Assert.IsTrue(plan.TargetOwned);
             Assert.IsGreaterThan(0, inventory[target.ID]);
         }
@@ -425,7 +598,7 @@ namespace Tests
             // Corvus cannot be made in the first location. The plan says from where on it can.
             PlanResponse impossible = Plan(gameData, new PlanRequest(Game.Dqm3, 0, corvus, [], [], long.MaxValue));
             Assert.IsEmpty(impossible.Steps);
-            Assert.IsTrue(impossible.IsShortest);
+            Assert.IsTrue(impossible.IsBest);
             Assert.IsFalse(impossible.TargetOwned);
             Assert.AreEqual(-1, impossible.ScratchCost);
             Assert.IsGreaterThan(0, impossible.UnlockLevel);
@@ -443,14 +616,15 @@ namespace Tests
             PlanResponse odd = Plan(gameData, new PlanRequest(Game.Dqm3, 999, gameData.MonsterNameToMonster["Slime"].ID, [-5, 100000, corvus], [3, 3, 0], long.MaxValue));
             Assert.HasCount(1, odd.Steps);
             Assert.AreEqual(StepKind.Scout, odd.Steps[0].Kind);
+            Assert.AreEqual(1, odd.Steps[0].Cost);
             Assert.IsEmpty(Plan(gameData, new PlanRequest(Game.Dqm3, 0, -1, [], [], long.MaxValue)).Steps);
             Assert.ThrowsExactly<ArgumentException>(() => Plan(gameData, new PlanRequest(Game.Dqm4, 0, 0, [], [], long.MaxValue)));
 
             // A synthesis that lacks an ingredient cannot be applied, and trying leaves the inventory alone.
             Dictionary<int, int> inventory = new() { [1] = 1 };
-            Assert.IsNull(ApplyStep(inventory, new PlanStep(StepKind.Synthesize, 5, [1, 1], 0)));
+            Assert.IsNull(ApplyStep(inventory, new PlanStep(StepKind.Synthesize, 5, [1, 1], 0, 1)));
             Assert.HasCount(1, inventory);
-            Dictionary<int, int>? made = ApplyStep(new Dictionary<int, int> { [1] = 2, [2] = 1 }, new PlanStep(StepKind.Synthesize, 5, [1, 1], 0));
+            Dictionary<int, int>? made = ApplyStep(new Dictionary<int, int> { [1] = 2, [2] = 1 }, new PlanStep(StepKind.Synthesize, 5, [1, 1], 0, 1));
             Assert.IsNotNull(made);
             CollectionAssert.AreEquivalent(new Dictionary<int, int> { [2] = 1, [5] = 1 }, made);
         }

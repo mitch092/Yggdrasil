@@ -9,7 +9,13 @@
             <MonsterSprite Monster="monster" Px="@(Expanded ? 64 : 40)" />
         </button>
         <div class="step__text">
-            <span class="kind kind--@(Step.Kind.ToString().ToLowerInvariant())"><MudIcon Icon="@KindIcon" Size="Size.Small" />@KindLabel</span>
+            <div class="step__kinds">
+                <span class="kind kind--@(Step.Kind.ToString().ToLowerInvariant())"><MudIcon Icon="@KindIcon" Size="Size.Small" />@KindLabel</span>
+                @if (IsHardAcquisition(State.View.Data, Step))
+                {
+                    <span class="kind kind--hard" title="@HardNote"><MudIcon Icon="@Icons.Material.Rounded.PriorityHigh" Size="Size.Small" />Hard to get</span>
+                }
+            </div>
             <div class="step__name">@monster.Name</div>
             @if (Expanded)
             {
@@ -148,6 +154,13 @@
         StepKind.Synthesize => "Synthesize",
         _ => "Special",
     };
+
+    /// <summary>
+    /// Why the plan has a hard acquisition in it at all.
+    /// </summary>
+    private string HardNote => Step.Kind == StepKind.Scout
+        ? "Hard to scout. The plan has no way around this one."
+        : "The plan has no way around this one.";
 
     private string KindIcon => Step.Kind switch
     {

@@ -32,27 +32,31 @@ namespace WebApp.Services
     /// Every change is written to a channel that holds one job: a newer job replaces one that is still waiting, because only the latest input matters.
     /// A single loop reads the channel, has the Solver work on the job, and reports what comes back.
     ///
-    /// A job is solved in two stages (see SolverUtils.SolveWithLimit). The first has a small search limit: it answers quickly for every input,
-    /// and for nearly every input with a plan that is already proven to be the shortest. Where it is not, that plan is shown
-    /// while the second stage searches without a limit, for as long as the proof takes. The Solver starts over in the second stage,
-    /// which costs little: the first is a small part of the work of an input that needs both.
+    /// A job is solved in up to three stages (see SolverUtils.SolveWithLimit). The first has a small search limit: it answers quickly for every input,
+    /// and for nearly every input with a plan that is already proven to be the best. Where it is not, that plan is shown while the next stage searches further.
+    /// The second stage has a hundred times the limit, which takes seconds: it is there for the rare input whose proof takes minutes or more,
+    /// because by then the search has usually found a far better plan than the first stage did, and that plan should not have to wait for its proof.
+    /// The last stage searches without a limit, for as long as the proof takes. The Solver starts over in every stage,
+    /// which costs little: a stage is a small part of the work of an input that needs the next one.
     ///
-    /// (Measured on 2409 random requests with inventories of up to 150 kinds of monster: the first stage proves 99.4% of them,
+    /// (Measured on 2409 random requests with inventories of up to 150 kinds of monster, before plans stayed away from hard monsters: the first stage proves 99.4% of them,
     /// and takes at most a tenth of a second natively. The published site, which is compiled ahead of time, takes about 2.6 times as long as that,
-    /// and a build that runs in the interpreter, like the dev server's, 13 times as long or more.)
+    /// and a build that runs in the interpreter, like the dev server's, 13 times as long or more.
+    /// Measured since, on 66000 random requests: 4 in the second game are not proven within 200 million search steps, 5 to 13 seconds natively,
+    /// all of them for late monsters at the first few locations with dozens of kinds owned. For two of those the plan of the first stage is over twice as long as the one of the second.)
     ///
-    /// A job that comes with the length of its answer (PlanRequest.KnownLength: the player ticked off a step of a plan that was proven) is solved in one stage.
-    /// It has no limit, and it still ends soon: with nothing left to prove, the Solver stops at the first plan of that length.
+    /// A job that comes with the cost of its answer (PlanRequest.KnownCost: the player ticked off a step of a plan that was proven) is solved in one stage.
+    /// It has no limit, and it still ends soon: with nothing left to prove, the Solver stops at the first plan of that cost.
     ///
     /// Between the stages the loop looks at the channel and drops the job if a newer one is waiting.
     /// A stage that is still running some time after a newer job arrived is ended the hard way, by restarting the Solver's worker.
     ///
     /// Without a worker the Solver runs in the page, which stands still while it searches and cannot be interrupted.
-    /// So there only the first stage runs (see SolverClient.SearchLimitInPage), and a plan that it could not prove to be the shortest stays unproven.
+    /// So there only the first stage runs (see SolverClient.SearchLimitInPage), and a plan that it could not prove to be the best stays unproven.
     /// </summary>
     public sealed class PlannerEngine(SolverClient solver)
     {
-        private static readonly long[] s_stageLimits = [SolverClient.SearchLimitInPage, long.MaxValue];
+        private static readonly long[] s_stageLimits = [SolverClient.SearchLimitInPage, 100 * SolverClient.SearchLimitInPage, long.MaxValue];
 
         // How long a newer job waits for a running stage before that stage is ended.
         private static readonly TimeSpan s_patience = TimeSpan.FromMilliseconds(900);
@@ -129,10 +133,10 @@ namespace WebApp.Services
                     }
 
                     watch.Restart();
-                    bool lengthKnown = job.Request.KnownLength != SolverUtils.UnknownLength;
+                    bool costKnown = job.Request.KnownCost != SolverUtils.UnknownCost;
                     for (int stage = 0; channel.Reader.Count == 0; stage++)
                     {
-                        long limit = lengthKnown ? long.MaxValue : s_stageLimits[stage];
+                        long limit = costKnown ? long.MaxValue : s_stageLimits[stage];
                         PlanResponse response;
                         runningStage = ++stagesStarted;
                         try
@@ -144,7 +148,7 @@ namespace WebApp.Services
                             runningStage = 0;
                         }
                         // In the page the Solver searches no further than SearchLimitInPage, so there a later stage would find nothing new.
-                        bool isFinal = response.IsShortest || lengthKnown || stage == s_stageLimits.Length - 1 || (!solver.UsesWorker && limit >= SolverClient.SearchLimitInPage);
+                        bool isFinal = response.IsBest || costKnown || stage == s_stageLimits.Length - 1 || (!solver.UsesWorker && limit >= SolverClient.SearchLimitInPage);
                         Diagnostics = Diagnostics with { UsesWorker = solver.UsesWorker, WorkerError = solver.WorkerError, LastSolveMs = (int)watch.ElapsedMilliseconds };
                         Updated?.Invoke(new SolveUpdate(job.Version, response, isFinal, null));
                         if (isFinal)

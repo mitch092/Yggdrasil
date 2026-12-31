@@ -3,6 +3,7 @@ using Yggdrasil.Main;
 using static Yggdrasil.Json.EggGradeUnlockJsonUtils;
 using static Yggdrasil.Json.EggTypeJsonUtils;
 using static Yggdrasil.Json.EnvironmentJsonUtils;
+using static Yggdrasil.Json.HardToScoutJsonUtils;
 using static Yggdrasil.Json.LocationJsonUtils;
 using static Yggdrasil.Json.LocationProgressionJsonUtils;
 using static Yggdrasil.Json.MonsterJsonUtils;
@@ -32,7 +33,8 @@ namespace Yggdrasil.Json
             List<TimeOfDayJson> TimesOfDay,
             List<EnvironmentJson> Environments,
             List<EggTypeJson> EggTypes,
-            List<EggGradeUnlockJson> EggGradeUnlocks);
+            List<EggGradeUnlockJson> EggGradeUnlocks,
+            List<HardToScoutJson> HardToScout);
 
         public static GameJson GetGameJson(Game game) => new(
             GetMonstersJson(game),
@@ -45,6 +47,7 @@ namespace Yggdrasil.Json
             GetTimesOfDayJson(game),
             GetEnvironmentsJson(game),
             GetEggTypesJson(game),
-            GetEggGradeUnlocksJson(game));
+            GetEggGradeUnlocksJson(game),
+            GetHardToScoutJson(game));
     }
 }

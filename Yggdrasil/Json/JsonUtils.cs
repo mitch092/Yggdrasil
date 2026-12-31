@@ -49,5 +49,6 @@ namespace Yggdrasil.Json
     [JsonSerializable(typeof(List<EggTypeJsonUtils.EggTypeJson>))]
     [JsonSerializable(typeof(List<LocationProgressionJsonUtils.LocationProgression>))]
     [JsonSerializable(typeof(List<EggGradeUnlockJsonUtils.EggGradeUnlockJson>))]
+    [JsonSerializable(typeof(List<HardToScoutJsonUtils.HardToScoutJson>))]
     internal sealed partial class GameJsonContext : JsonSerializerContext;
 }

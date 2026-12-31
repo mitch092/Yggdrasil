@@ -11,7 +11,7 @@
         <div class="empty empty--tall">
             <div class="empty__art"><MudIcon Icon="@Icons.Material.Rounded.Route" /></div>
             <h2 class="empty__title">No target yet</h2>
-            <p>Choose the monster you want. The shortest way to get it shows up here, and updates as you change your inventory.</p>
+            <p>Choose the monster you want. The best way to get it shows up here, and updates as you change your inventory.</p>
             <button type="button" class="btn btn--primary" @onclick="() => picking = true">Choose a target</button>
         </div>
     }
@@ -50,7 +50,7 @@
             {
                 <div class="working">
                     <MudProgressCircular Indeterminate="true" Size="Size.Small" Color="Color.Primary" />
-                    <span>Working out the shortest plan…</span>
+                    <span>Working out the best plan…</span>
                 </div>
             }
         }
@@ -94,22 +94,24 @@
                     // This is still the plan from before the last change, and the planner is taking its time over the new one.
                     <span class="status status--busy"><MudProgressCircular Indeterminate="true" Size="Size.Small" Class="status__spin" />Updating…</span>
                 }
-                else if (plan.IsShortest)
+                else if (plan.IsBest)
                 {
-                    <MudTooltip Text="No shorter list of steps exists for your inventory and progress.">
-                        <span class="status status--ok"><MudIcon Icon="@Icons.Material.Rounded.Verified" Size="Size.Small" />Shortest possible</span>
+                    <MudTooltip Text="@(hard > 0
+                        ? "No plan for your inventory and progress needs fewer hard-to-get monsters, and none that needs as few is shorter."
+                        : "No plan for your inventory and progress is shorter without needing a hard-to-get monster: a metal slime, or one that only comes from an egg or in a special way.")">
+                        <span class="status status--ok"><MudIcon Icon="@Icons.Material.Rounded.Verified" Size="Size.Small" />Best possible</span>
                     </MudTooltip>
                 }
                 else if (State.IsSearching)
                 {
-                    <MudTooltip Text="This plan works. The planner is still checking whether a shorter one exists.">
-                        <span class="status status--busy"><MudProgressCircular Indeterminate="true" Size="Size.Small" Class="status__spin" />Looking for a shorter plan…</span>
+                    <MudTooltip Text="This plan works. The planner is still checking whether a better one exists.">
+                        <span class="status status--busy"><MudProgressCircular Indeterminate="true" Size="Size.Small" Class="status__spin" />Looking for a better plan…</span>
                     </MudTooltip>
                 }
                 else
                 {
-                    <MudTooltip Text="This plan works, but the planner stopped before it could rule out a shorter one: your browser cannot run it in the background.">
-                        <span class="status status--busy"><MudIcon Icon="@Icons.Material.Rounded.HelpOutline" Size="Size.Small" />Not proven shortest</span>
+                    <MudTooltip Text="This plan works, but the planner stopped before it could rule out a better one: your browser cannot run it in the background.">
+                        <span class="status status--busy"><MudIcon Icon="@Icons.Material.Rounded.HelpOutline" Size="Size.Small" />Not proven best</span>
                     </MudTooltip>
                 }
             </div>
@@ -135,6 +137,12 @@
                 @if (syntheses > 0)
                 {
                     <span class="fact fact--synthesize">@(syntheses == 1 ? "1 synthesis" : $"{syntheses} syntheses")</span>
+                }
+                @if (hard > 0)
+                {
+                    <MudTooltip Text="Metal slimes, and monsters that only come from an egg or in a special way. The plan asks for one only where there is no way around it.">
+                        <span class="fact fact--hard"><MudIcon Icon="@Icons.Material.Rounded.PriorityHigh" Size="Size.Small" />@hard hard to get</span>
+                    </MudTooltip>
                 }
             </div>
             @if (uses.Count > 0)
@@ -219,11 +227,12 @@
     private int eggs;
     private int specials;
     private int syntheses;
+    private int hard;
     private List<(Monster Monster, int Count)> uses = [];
     private bool[][] owned = [];
 
     /// <summary>
-    /// Works out what the panel says about a plan besides its steps: how many steps there are of each kind,
+    /// Works out what the panel says about a plan besides its steps: how many steps there are of each kind, how many of them get a monster that is hard to get,
     /// and which ingredients come out of the inventory instead of out of an earlier step.
     /// </summary>
     private void Refresh(PlanView? plan)
@@ -239,7 +248,7 @@
             return;
         }
         summarized = plan;
-        scouts = eggs = specials = syntheses = 0;
+        scouts = eggs = specials = syntheses = hard = 0;
         uses = [];
         owned = [];
         if (plan == null)
@@ -254,6 +263,7 @@
         for (int i = 0; i < plan.Steps.Count; i++)
         {
             PlanStep step = plan.Steps[i];
+            hard += IsHardAcquisition(State.View.Data, step) ? 1 : 0;
             switch (step.Kind)
             {
                 case StepKind.Scout:

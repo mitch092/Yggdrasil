@@ -23,12 +23,12 @@ namespace WebApp.Services
     /// </summary>
     /// <param name="Version">The version of the player's input that the plan is the answer to. See AppState.</param>
     /// <param name="Steps">What is left to do, in order.</param>
-    /// <param name="IsShortest">True if no shorter plan exists. False while the Solver is still looking for one.</param>
+    /// <param name="IsBest">True if no better plan exists: none costs less (see SolverUtils.Solve). False while the Solver is still looking for one.</param>
     /// <param name="TargetOwned">True if the target is in the inventory.</param>
-    /// <param name="ScratchCost">The number of actions that the target takes with an empty inventory, or -1 if it cannot be had that way yet.</param>
+    /// <param name="ScratchCost">What the best plan for the target costs with an empty inventory, or -1 if it cannot be had that way yet.</param>
     /// <param name="UnlockLevel">For a target that cannot be had: the first progress level at which it can, or -1.</param>
     /// <param name="StepsDone">How many steps the player had ticked off, one after the other, when they got to the input that this plan is for. Only for showing how far along they are.</param>
-    public sealed record PlanView(long Version, IReadOnlyList<PlanStep> Steps, bool IsShortest, bool TargetOwned, int ScratchCost, int UnlockLevel, int StepsDone);
+    public sealed record PlanView(long Version, IReadOnlyList<PlanStep> Steps, bool IsBest, bool TargetOwned, int ScratchCost, int UnlockLevel, int StepsDone);
 
     /// <summary>
     /// What one game's part of the app looks like when it is saved in the browser.
@@ -81,9 +81,9 @@ namespace WebApp.Services
         /// </summary>
         /// <param name="Description"></param>
         /// <param name="Inventory"></param>
-        /// <param name="KnownLength">The number of steps of the shortest plan for that inventory, if the Solver had proven it, or SolverUtils.UnknownLength.</param>
+        /// <param name="KnownCost">What the best plan for that inventory costs, if the Solver had proven it, or SolverUtils.UnknownCost.</param>
         /// <param name="StepsDone">How many steps the player had ticked off by then.</param>
-        private sealed record UndoEntry(string Description, Dictionary<int, int> Inventory, int KnownLength, int StepsDone);
+        private sealed record UndoEntry(string Description, Dictionary<int, int> Inventory, int KnownCost, int StepsDone);
 
         public AppState(Browser browser, PlannerEngine engine)
         {
@@ -295,7 +295,7 @@ namespace WebApp.Services
             {
                 return;
             }
-            undo.Push(new UndoEntry("Cleared the inventory", inventory, ProvenLength(), stepsDone));
+            undo.Push(new UndoEntry("Cleared the inventory", inventory, ProvenCost(), stepsDone));
             inventory = [];
             Submit();
         }
@@ -305,9 +305,9 @@ namespace WebApp.Services
         /// That is a change to the inventory like any other, so the Solver is asked for the plan again. Returns false if there was no step to do.
         ///
         /// What it answers is nearly always the rest of the plan, in the same order: the Solver is built to agree with itself that way (see SolverUtils.SolveWithLimit),
-        /// though for some inventories it settles on another plan of the same length.
-        /// And it answers quickly, because it is told how long the answer is. If the plan was the shortest one, then so is the rest of it for the new inventory
-        /// (a shorter way to finish would have made the whole plan shorter), which leaves the Solver nothing to prove.
+        /// though for some inventories it settles on another plan of the same cost.
+        /// And it answers quickly, because it is told what the answer costs. If the plan was the best one, then so is the rest of it for the new inventory
+        /// (a cheaper way to finish would have made the whole plan cheaper), which leaves the Solver nothing to prove. The rest costs what the plan cost, less the cost of the step.
         ///
         /// Only a step of the Solver's answer to the current input can be done: while the plan is out of date, this does nothing.
         /// </summary>
@@ -323,10 +323,10 @@ namespace WebApp.Services
             {
                 return false;
             }
-            int knownLength = Plan.IsShortest && Plan.Steps.Count > 1 ? Plan.Steps.Count - 1 : UnknownLength;
-            undo.Push(new UndoEntry(Describe(step), inventory, ProvenLength(), stepsDone));
+            int knownCost = Plan.IsBest && Plan.Steps.Count > 1 ? CostFrom(Plan.Steps, 1) : UnknownCost;
+            undo.Push(new UndoEntry(Describe(step), inventory, ProvenCost(), stepsDone));
             inventory = next;
-            Submit(knownLength, stepsDone + 1);
+            Submit(knownCost, stepsDone + 1);
             return true;
         }
 
@@ -341,7 +341,7 @@ namespace WebApp.Services
             }
             UndoEntry entry = undo.Pop();
             inventory = entry.Inventory;
-            Submit(entry.KnownLength, entry.StepsDone);
+            Submit(entry.KnownCost, entry.StepsDone);
         }
 
         /// <summary>
@@ -405,17 +405,30 @@ namespace WebApp.Services
         }
 
         /// <summary>
-        /// The number of steps of the shortest plan for the current input, if the Solver has proven it, or SolverUtils.UnknownLength.
+        /// What the best plan for the current input costs, if the Solver has proven it, or SolverUtils.UnknownCost.
         /// </summary>
-        private int ProvenLength() => Plan != null && IsPlanCurrent && Plan.IsShortest && Plan.Steps.Count > 0 ? Plan.Steps.Count : UnknownLength;
+        private int ProvenCost() => Plan != null && IsPlanCurrent && Plan.IsBest && Plan.Steps.Count > 0 ? CostFrom(Plan.Steps, 0) : UnknownCost;
+
+        /// <summary>
+        /// What the steps of a plan cost together, from the step at a position on. That is what the Solver calls the cost of the plan that those steps are.
+        /// </summary>
+        private static int CostFrom(IReadOnlyList<PlanStep> steps, int first)
+        {
+            int cost = 0;
+            for (int i = first; i < steps.Count; i++)
+            {
+                cost += steps[i].Cost;
+            }
+            return cost;
+        }
 
         /// <summary>
         /// The input of the Solver has changed: asks for the plan that goes with it.
         /// The old plan stays to look at until the new one is there, unless it was dropped by the caller.
         /// </summary>
-        /// <param name="knownLength">The number of steps of the shortest plan for the new input, if that follows from what the Solver has proven before. See PlannerUtils.PlanRequest.</param>
+        /// <param name="knownCost">What the best plan for the new input costs, if that follows from what the Solver has proven before. See PlannerUtils.PlanRequest.</param>
         /// <param name="done">How many steps the player has ticked off, one after the other, to get to the new input.</param>
-        private void Submit(int knownLength = UnknownLength, int done = 0)
+        private void Submit(int knownCost = UnknownCost, int done = 0)
         {
             version++;
             stepsDone = done;
@@ -438,7 +451,7 @@ namespace WebApp.Services
                     answered = false;
                     _ = BeLateAsync(++waits);
                 }
-                PlanRequest request = new(Game, ProgressLevel, Target.ID, inventory.Keys.ToArray(), inventory.Values.ToArray(), long.MaxValue, knownLength);
+                PlanRequest request = new(Game, ProgressLevel, Target.ID, inventory.Keys.ToArray(), inventory.Values.ToArray(), long.MaxValue, knownCost);
                 engine.Submit(new SolveJob(version, Game, ProgressLevel, request));
             }
             SaveSession();
@@ -466,7 +479,7 @@ namespace WebApp.Services
             IsSearching = !update.IsFinal;
             if (update.Response is PlanResponse response)
             {
-                Plan = new PlanView(version, response.Steps, response.IsShortest, response.TargetOwned, response.ScratchCost, response.UnlockLevel, stepsDone);
+                Plan = new PlanView(version, response.Steps, response.IsBest, response.TargetOwned, response.ScratchCost, response.UnlockLevel, stepsDone);
             }
             PlanError = update.Error;
             Notify();

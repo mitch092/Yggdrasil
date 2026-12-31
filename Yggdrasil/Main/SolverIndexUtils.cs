@@ -24,7 +24,8 @@ namespace Yggdrasil.Main
             int[] usedIn,
             int[] producedByStarts,
             int[] producedBy,
-            byte[][] acquireKinds)
+            byte[][] acquireKinds,
+            bool[] isHardToScout)
         {
             MonsterCount = monsterCount;
             SynthResults = synthResults;
@@ -37,12 +38,14 @@ namespace Yggdrasil.Main
             ProducedByStarts = producedByStarts;
             ProducedBy = producedBy;
             AcquireKinds = acquireKinds;
+            IsHardToScout = isHardToScout;
+            Hardness = this.ComputeHardness();
 
             Lazy<(int[] Costs, int[] Synths)>[] scratchTables = new Lazy<(int[] Costs, int[] Synths)>[acquireKinds.Length];
             for (int level = 0; level < scratchTables.Length; level++)
             {
-                byte[] kinds = acquireKinds[level];
-                scratchTables[level] = new Lazy<(int[] Costs, int[] Synths)>(() => this.ComputeScratchCosts(kinds));
+                int tableLevel = level;
+                scratchTables[level] = new Lazy<(int[] Costs, int[] Synths)>(() => this.ComputeScratchCosts(tableLevel));
             }
             ScratchCosts = new LevelTable(scratchTables, synths: false);
             ScratchSynths = new LevelTable(scratchTables, synths: true);
@@ -75,7 +78,7 @@ namespace Yggdrasil.Main
 
         /// <summary>
         /// The Syntheses that need the plus values of their ingredients to add up to some number, and that number.
-        /// The Solver cannot count what that takes, so such a Synthesis is only kept if its result could not be made at all without it.
+        /// The Solver cannot count what that takes, so such a Synthesis is only kept if its result has no Synthesis without one.
         /// </summary>
         public IReadOnlyDictionary<int, int> SynthMinPlusTotals { get; }
 
@@ -105,7 +108,20 @@ namespace Yggdrasil.Main
         public byte[][] AcquireKinds { get; }
 
         /// <summary>
-        /// [progress level][Monster ID]: the fewest actions needed to get the Monster starting from an empty inventory, or Unobtainable.
+        /// Given a Monster ID, whether scouting that Monster is a hard acquisition: see GameData.MonsterIdToIsHardToScout.
+        /// </summary>
+        public bool[] IsHardToScout { get; }
+
+        /// <summary>
+        /// Given a Monster ID, the Monster's hardness: the fewest hard acquisitions that it takes to make the Monster out of nothing, with every location unlocked.
+        /// It is 0 for a Monster that can be made without any, and a Monster with a hardness above 0 is a "hard Monster": there is no way to make it that does not go through a metal slime,
+        /// an egg-only Monster or a specially obtained one. See SolverIndexUtils.ComputeHardness.
+        /// </summary>
+        public int[] Hardness { get; }
+
+        /// <summary>
+        /// [progress level][Monster ID]: the lowest cost at which the Monster can be had starting from an empty inventory, or Unobtainable.
+        /// The cost is the sum of the costs of the actions (GetAcquireCost, GetSynthCost), which is what the Solver minimizes: see SolverIndexUtils.HardAcquisitionWeight.
         /// </summary>
         public LevelTable ScratchCosts { get; }
 
@@ -113,6 +129,41 @@ namespace Yggdrasil.Main
         /// [progress level][Monster ID]: the Synthesis that the cheapest from-scratch plan ends with, or NoSynthesis if the Monster is acquired directly (or is unobtainable).
         /// </summary>
         public LevelTable ScratchSynths { get; }
+
+        /// <summary>
+        /// True if the Monster can be acquired at the progress level, and doing so is a hard acquisition: scouting a Monster that is hard to scout, hatching an egg, or obtaining it by special means.
+        /// </summary>
+        public bool IsHardAcquisition(int level, int monster)
+        {
+            byte kind = AcquireKinds[level][monster];
+            return kind != SolverIndexUtils.NotAcquirable && (kind != SolverIndexUtils.ScoutKind || IsHardToScout[monster]);
+        }
+
+        /// <summary>
+        /// True if the Monster can be acquired at the progress level by scouting it, and it is not one that is hard to scout. Nothing is cheaper to get than such a Monster.
+        /// </summary>
+        public bool IsEasyAcquisition(int level, int monster) => AcquireKinds[level][monster] == SolverIndexUtils.ScoutKind && !IsHardToScout[monster];
+
+        /// <summary>
+        /// What acquiring the Monster at the progress level costs: 1, or for a hard acquisition 1 + HardAcquisitionWeight - HardnessWeight * the Monster's hardness.
+        /// Only for a Monster that can be acquired there. See SolverIndexUtils.HardAcquisitionWeight for what the costs add up to.
+        /// </summary>
+        public int GetAcquireCost(int level, int monster) =>
+            IsHardAcquisition(level, monster) ? 1 + SolverIndexUtils.HardAcquisitionWeight - (SolverIndexUtils.HardnessWeight * Hardness[monster]) : 1;
+
+        /// <summary>
+        /// What a Synthesis costs: 1, plus HardnessWeight for every unit of hardness that it loses: the hardness of its ingredients added up, less the hardness of its result.
+        /// A result is never harder than its ingredients together, so that is never negative.
+        /// </summary>
+        public int GetSynthCost(int synthId)
+        {
+            int lost = -Hardness[SynthResults[synthId]];
+            for (int i = SynthIngredientStarts[synthId]; i < SynthIngredientStarts[synthId + 1]; i++)
+            {
+                lost += Hardness[SynthIngredients[i]];
+            }
+            return 1 + (SolverIndexUtils.HardnessWeight * lost);
+        }
 
         /// <summary>
         /// A table with one array per progress level. The array of a level is computed the first time that it is asked for:
@@ -143,14 +194,39 @@ namespace Yggdrasil.Main
         public const int Unobtainable = int.MaxValue;
         public const int NoSynthesis = -1;
         public const byte NotAcquirable = 0;
+        internal const byte ScoutKind = (byte)AcquireType.Scout + 1;
+
+        /// <summary>
+        /// What a plan costs, which is what the Solver minimizes:
+        ///     the number of its actions
+        ///     + HardAcquisitionWeight for every hard acquisition in it
+        ///     + HardnessWeight * the hardness of every Monster that it takes out of the inventory.
+        ///
+        /// A hard acquisition is one that a player would much rather not have to do: scouting a Monster that is hard to scout (the metal slimes), hatching an egg-only Monster,
+        /// or obtaining a Monster by special means. The hardness of a Monster is the fewest hard acquisitions that making it out of nothing takes (SolverIndex.Hardness).
+        /// So a plan asks for a hard Monster only where nothing else will do, and it does not spend one that the player owns on a step that an ordinary Monster would do for.
+        /// Both weights are far above anything that they are ever weighed against: in the data of both games, doing without one hard acquisition takes at most 24 more actions,
+        /// and a Synthesis that uses up hard Monsters of the player's own saves at most 31 actions per unit of their hardness (see TestHardWeights). In effect the Solver looks for
+        /// the fewest hard acquisitions first, then for the least use of the player's hard Monsters, and then for the fewest actions.
+        /// (Why not bigger still: the Solver's searches count in ints, see SolverUtils.MaxCost. Why the first is 8 times the second:
+        /// a plan may use up 8 units of the player's hardness to save itself one hard acquisition, as in making a Metal King Slime out of two owned Liquid Metal Slimes instead of scouting one.)
+        ///
+        /// The Solver counts the same thing per action, with everything that is taken out of the inventory free, which is what its searches are built for:
+        /// - An acquisition costs 1, and a hard one 1 + HardAcquisitionWeight - HardnessWeight * the hardness of the Monster (SolverIndex.GetAcquireCost).
+        /// - A Synthesis costs 1 + HardnessWeight * the hardness that it loses: that of its ingredients added up, less that of its result (SolverIndex.GetSynthCost).
+        /// Add those up over a plan, and the hardness of everything that the plan makes on the way cancels out: what is left is the hardness of what went in
+        /// (what was taken out of the inventory, and what was acquired the hard way) less the hardness of the target. So the sum is the cost above, less HardnessWeight * the hardness of the target,
+        /// which is the same for every plan of that target.
+        /// </summary>
+        public const int HardAcquisitionWeight = 4096;
+
+        /// <summary>
+        /// See HardAcquisitionWeight.
+        /// </summary>
+        public const int HardnessWeight = 512;
 
         // For a Monster that no location or egg ever unlocks.
         private const int NeverUnlocked = int.MaxValue;
-
-        // The reasons to leave a Synthesis out if its result can be made without it. See CreateSolverIndex.
-        private const int NeedsPlus = 1;
-        private const int NeedsSpeciallyObtained = 2;
-        private const int NeedsEggOnly = 4;
 
         public static byte ToAcquireKind(AcquireType acquireType) => (byte)((int)acquireType + 1);
 
@@ -173,6 +249,17 @@ namespace Yggdrasil.Main
         }
 
         /// <summary>
+        /// True if acquiring the Monster in this way is a hard acquisition: any egg, anything obtained by special means, and scouting a Monster that is hard to scout.
+        /// This does not need the SolverIndex.
+        /// </summary>
+        public static bool IsHardAcquisition(this GameData gameData, Monster monster, AcquireType acquireType)
+        {
+            ArgumentNullException.ThrowIfNull(gameData);
+            ArgumentNullException.ThrowIfNull(monster);
+            return acquireType != AcquireType.Scout || gameData.MonsterIdToIsHardToScout[monster.ID];
+        }
+
+        /// <summary>
         /// One Synthesis while the index is being built. A two parent Synthesis has -1 for its last two ingredients.
         /// </summary>
         private readonly record struct Candidate(int Result, int Ingredient1, int Ingredient2, int Ingredient3, int Ingredient4, byte SpecialFlags, int MinPlusTotal);
@@ -191,9 +278,11 @@ namespace Yggdrasil.Main
         /// 2. The same result out of the same ingredients is one Synthesis. If recipes disagree on which ingredients are special, the most special one stays.
         /// 3. Monsters are classified. One that can be scouted nowhere and is the result of no Synthesis is "special":
         ///    egg-only if it hatches from an egg whose grade unlocks somewhere, and otherwise specially obtained.
-        /// 4. Per result, Syntheses are dropped that need a plus total, then those with a specially obtained ingredient, then those with an egg-only ingredient.
-        ///    Each of these three is skipped for a result that it would leave with no Synthesis at all.
+        /// 4. Per result, the Syntheses that need a plus total are dropped, unless that would leave the result with no Synthesis at all.
         /// 5. Syntheses are ordered by result, two parent ones before grandparent ones, and then by ingredients. The position is the Synthesis ID.
+        ///
+        /// A Synthesis with an egg-only or a specially obtained ingredient is not dropped. Getting such a Monster is a hard acquisition, like scouting a metal slime,
+        /// and the Solver's costs keep plans away from those wherever there is another way (see HardAcquisitionWeight). But a player who owns one can use it.
         /// </summary>
         public static SolverIndex CreateSolverIndex(GameData gameData)
         {
@@ -382,53 +471,28 @@ namespace Yggdrasil.Main
                 isSpeciallyObtained[monsterId] = isSpecial && eggLevels[monsterId] == NeverUnlocked;
             }
 
-            // Drop the Syntheses that a player would rather not use, per result, and lay out the rest.
+            // Drop the Syntheses that need a plus total, per result, and lay out the rest.
             List<ushort> synthResults = new(candidates.Count);
             List<int> synthIngredientStarts = new(candidates.Count + 1) { 0 };
             List<ushort> synthIngredients = new(candidates.Count * 2);
             List<byte> synthSpecialFlags = new(candidates.Count);
             Dictionary<int, int> synthMinPlusTotals = [];
-            int[] reasons = new int[candidates.Count];
             for (int start = 0; start < candidates.Count;)
             {
                 int end = start;
+                bool anyWithoutPlus = false;
                 for (; end < candidates.Count && candidates[end].Result == candidates[start].Result; end++)
                 {
-                    Candidate candidate = candidates[end];
-                    int reason = candidate.MinPlusTotal > 0 ? NeedsPlus : 0;
-                    foreach (int ingredient in (ReadOnlySpan<int>)[candidate.Ingredient1, candidate.Ingredient2, candidate.Ingredient3, candidate.Ingredient4])
-                    {
-                        if (ingredient >= 0)
-                        {
-                            reason |= isSpeciallyObtained[ingredient] ? NeedsSpeciallyObtained : 0;
-                            reason |= eggLevels[ingredient] != NeverUnlocked ? NeedsEggOnly : 0;
-                        }
-                    }
-                    reasons[end] = reason;
-                }
-
-                // A reason only counts if some Synthesis of this result is free of it and of the reasons before it.
-                int dropped = 0;
-                foreach (int reason in (ReadOnlySpan<int>)[NeedsPlus, NeedsSpeciallyObtained, NeedsEggOnly])
-                {
-                    bool anyLeft = false;
-                    for (int i = start; i < end && !anyLeft; i++)
-                    {
-                        anyLeft = (reasons[i] & (dropped | reason)) == 0;
-                    }
-                    if (anyLeft)
-                    {
-                        dropped |= reason;
-                    }
+                    anyWithoutPlus |= candidates[end].MinPlusTotal == 0;
                 }
 
                 for (int i = start; i < end; i++)
                 {
-                    if ((reasons[i] & dropped) != 0)
+                    Candidate candidate = candidates[i];
+                    if (anyWithoutPlus && candidate.MinPlusTotal > 0)
                     {
                         continue;
                     }
-                    Candidate candidate = candidates[i];
                     if (candidate.MinPlusTotal > 0)
                     {
                         synthMinPlusTotals[synthResults.Count] = candidate.MinPlusTotal;
@@ -516,23 +580,99 @@ namespace Yggdrasil.Main
                 acquireKinds[level] = kinds;
             }
 
-            return new SolverIndex(monsterCount, results, ingredientStarts, ingredients, synthSpecialFlags.ToArray(), synthMinPlusTotals, usedInStarts, usedIn, producedByStarts, producedBy, acquireKinds);
+            return new SolverIndex(monsterCount, results, ingredientStarts, ingredients, synthSpecialFlags.ToArray(), synthMinPlusTotals, usedInStarts, usedIn, producedByStarts, producedBy, acquireKinds, gameData.MonsterIdToIsHardToScout);
         }
 
         /// <summary>
-        /// For every Monster, finds the fewest actions needed to get it starting from an empty inventory, and the Synthesis that plan ends with.
-        /// Because nothing is owned, every ingredient has to be made separately, so a Monster's cost is 1 if it can be acquired,
-        /// and otherwise 1 + the costs of the ingredients of its cheapest Synthesis. Costs are finalized cheapest first (Knuth's generalization of Dijkstra's algorithm).
+        /// For every Monster, finds its hardness: the fewest hard acquisitions that it takes to make the Monster out of nothing, with every location unlocked.
+        /// A Monster that can be acquired takes 0 or 1 (see SolverIndex.IsHardAcquisition), and a Synthesis takes what its ingredients take, added up.
+        /// Monsters are finalized lowest first, like the costs in ComputeScratchCosts.
+        ///
+        /// The Solver's costs need a number for every Monster, and need no Synthesis to make something harder than its ingredients are together (SolverIndex.GetSynthCost).
+        /// So a Monster that cannot be made at all, which the real games do not have, gets the highest hardness that there is.
         /// </summary>
-        internal static (int[] Costs, int[] Synths) ComputeScratchCosts(this SolverIndex index, byte[] acquireKinds)
+        internal static int[] ComputeHardness(this SolverIndex index)
         {
             int monsterCount = index.MonsterCount;
+            int lastLevel = index.AcquireKinds.Length - 1;
+            int[] hardness = new int[monsterCount];
+            bool[] finalized = new bool[monsterCount];
+            for (int monsterId = 0; monsterId < monsterCount; monsterId++)
+            {
+                hardness[monsterId] = lastLevel < 0 || index.AcquireKinds[lastLevel][monsterId] == NotAcquirable ? Unobtainable
+                    : index.IsHardAcquisition(lastLevel, monsterId) ? 1 : 0;
+            }
+
+            int highest = 0;
+            while (true)
+            {
+                int lowest = -1;
+                for (int monsterId = 0; monsterId < monsterCount; monsterId++)
+                {
+                    if (!finalized[monsterId] && hardness[monsterId] != Unobtainable && (lowest < 0 || hardness[monsterId] < hardness[lowest]))
+                    {
+                        lowest = monsterId;
+                    }
+                }
+                if (lowest < 0)
+                {
+                    break;
+                }
+                finalized[lowest] = true;
+                highest = hardness[lowest];
+
+                for (int i = index.UsedInStarts[lowest]; i < index.UsedInStarts[lowest + 1]; i++)
+                {
+                    int synthId = index.UsedIn[i];
+                    int result = index.SynthResults[synthId];
+                    if (finalized[result])
+                    {
+                        continue;
+                    }
+                    long sum = 0;
+                    bool ready = true;
+                    for (int j = index.SynthIngredientStarts[synthId]; j < index.SynthIngredientStarts[synthId + 1]; j++)
+                    {
+                        int ingredient = index.SynthIngredients[j];
+                        if (!finalized[ingredient])
+                        {
+                            ready = false;
+                            break;
+                        }
+                        sum += hardness[ingredient];
+                    }
+                    if (ready && sum < hardness[result])
+                    {
+                        hardness[result] = (int)sum;
+                    }
+                }
+            }
+
+            for (int monsterId = 0; monsterId < monsterCount; monsterId++)
+            {
+                if (!finalized[monsterId])
+                {
+                    hardness[monsterId] = highest;
+                }
+            }
+            return hardness;
+        }
+
+        /// <summary>
+        /// For every Monster, finds the lowest cost at which it can be had at a progress level starting from an empty inventory, and the Synthesis that plan ends with.
+        /// Because nothing is owned, every ingredient has to be made separately, so a Monster's cost is what acquiring it costs if it can be acquired,
+        /// or the cost of a Synthesis plus the costs of its ingredients, whichever is the lowest. Costs are finalized cheapest first (Knuth's generalization of Dijkstra's algorithm).
+        /// </summary>
+        internal static (int[] Costs, int[] Synths) ComputeScratchCosts(this SolverIndex index, int level)
+        {
+            int monsterCount = index.MonsterCount;
+            byte[] acquireKinds = index.AcquireKinds[level];
             int[] costs = new int[monsterCount];
             int[] synths = new int[monsterCount];
             bool[] finalized = new bool[monsterCount];
             for (int monsterId = 0; monsterId < monsterCount; monsterId++)
             {
-                costs[monsterId] = acquireKinds[monsterId] != NotAcquirable ? 1 : Unobtainable;
+                costs[monsterId] = acquireKinds[monsterId] != NotAcquirable ? index.GetAcquireCost(level, monsterId) : Unobtainable;
                 synths[monsterId] = NoSynthesis;
             }
 
@@ -560,7 +700,7 @@ namespace Yggdrasil.Main
                     {
                         continue;
                     }
-                    long cost = 1;
+                    long cost = index.GetSynthCost(synthId);
                     bool ready = true;
                     for (int j = index.SynthIngredientStarts[synthId]; j < index.SynthIngredientStarts[synthId + 1]; j++)
                     {

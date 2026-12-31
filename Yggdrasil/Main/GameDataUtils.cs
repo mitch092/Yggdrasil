@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using Yggdrasil.Json;
 using static Yggdrasil.Json.GameJsonUtils;
+using static Yggdrasil.Json.HardToScoutJsonUtils;
 using static Yggdrasil.Json.LocationJsonUtils;
 using static Yggdrasil.Json.LocationProgressionJsonUtils;
 using static Yggdrasil.Json.MonsterJsonUtils;
@@ -217,7 +218,7 @@ namespace Yggdrasil.Main
         {
             private readonly Lazy<SolverIndex> solverIndex;
 
-            internal GameData(Game game, Monster[] monsterIdToMonster, Location[] locations, ConditionAxis[] conditionAxes, ScoutSpot[][] monsterIdToScoutSpots, EggSource?[] monsterIdToEggSource, Recipe[] recipes)
+            internal GameData(Game game, Monster[] monsterIdToMonster, Location[] locations, ConditionAxis[] conditionAxes, ScoutSpot[][] monsterIdToScoutSpots, EggSource?[] monsterIdToEggSource, bool[] monsterIdToIsHardToScout, Recipe[] recipes)
             {
                 Game = game;
                 MonsterIdToMonster = monsterIdToMonster;
@@ -226,6 +227,7 @@ namespace Yggdrasil.Main
                 ConditionAxes = conditionAxes;
                 MonsterIdToScoutSpots = monsterIdToScoutSpots;
                 MonsterIdToEggSource = monsterIdToEggSource;
+                MonsterIdToIsHardToScout = monsterIdToIsHardToScout;
                 Recipes = recipes;
 
                 List<Recipe>[] byResult = CreateEmptyLists<Recipe>(monsterIdToMonster.Length);
@@ -282,6 +284,12 @@ namespace Yggdrasil.Main
             /// This says so for every Monster that hatches from eggs, not just for the ones that can only be had that way.
             /// </summary>
             public EggSource?[] MonsterIdToEggSource { get; }
+
+            /// <summary>
+            /// Given the Monster's ID, find whether scouting it is something that a plan should avoid: the metal slimes (HardToScout.json).
+            /// Scouting one of these is a hard acquisition, like hatching an egg or obtaining a Monster by special means. See IsHardAcquisition.
+            /// </summary>
+            public bool[] MonsterIdToIsHardToScout { get; }
 
             /// <summary>
             /// Every recipe of the game, the way the game states it.
@@ -550,7 +558,18 @@ namespace Yggdrasil.Main
                 }
             }
 
-            return new GameData(game, monsters, locations, axisReaders.Select(reader => reader.Axis).ToArray(), scoutSpots.Select(list => list.ToArray()).ToArray(), eggSources, recipes.ToArray());
+            // The Monsters that are hard to scout.
+            Dictionary<string, Monster> nameToMonster = monsters.ToDictionary(monster => monster.Name);
+            bool[] isHardToScout = new bool[monsters.Length];
+            foreach (HardToScoutJson row in json.HardToScout)
+            {
+                if (nameToMonster.TryGetValue(row.Monster, out Monster? monster))
+                {
+                    isHardToScout[monster.ID] = true;
+                }
+            }
+
+            return new GameData(game, monsters, locations, axisReaders.Select(reader => reader.Axis).ToArray(), scoutSpots.Select(list => list.ToArray()).ToArray(), eggSources, isHardToScout, recipes.ToArray());
         }
 
         /// <summary>

@@ -55,8 +55,33 @@ namespace Yggdrasil.Main
         /// The result of SolveWithLimit.
         /// </summary>
         /// <param name="Actions">The actions that the player has to do, in order. Empty if the target is already owned, or if no way to get it was found.</param>
-        /// <param name="IsShortest">True if Actions is proven to be the shortest possible list (or, when it is empty, that the target is owned or impossible to get). False if the search limit was reached first, in which case Actions is the best list that was found.</param>
-        public sealed record Solution(List<GameAction> Actions, bool IsShortest);
+        /// <param name="IsBest">True if Actions is proven to be the best possible list: no list costs less (or, when it is empty, the target is owned or impossible to get). False if the search limit was reached first, in which case Actions is the best list that was found.</param>
+        /// <param name="Cost">What Actions costs: the sum of the costs of its actions (see GetActionCost). 0 if it is empty.</param>
+        public sealed record Solution(List<GameAction> Actions, bool IsBest, int Cost);
+
+        /// <summary>
+        /// What an action costs at a progress level. The Solver returns the list of actions whose costs add up to the least.
+        /// Every action costs 1, and hard acquisitions and Syntheses that use up hard Monsters cost much more on top of that: see SolverIndexUtils.HardAcquisitionWeight.
+        /// </summary>
+        public static int GetActionCost(GameData gameData, GameAction action, int progressLevel)
+        {
+            ArgumentNullException.ThrowIfNull(gameData);
+            ArgumentNullException.ThrowIfNull(action);
+            SolverIndex index = gameData.SolverIndex;
+            return action switch
+            {
+                AcquireAction acquire => index.GetAcquireCost(Math.Clamp(progressLevel, 0, index.AcquireKinds.Length - 1), acquire.Monster.ID),
+                SynthAction synth => index.GetSynthCost(synth.Synthesis.ID),
+                _ => throw new ArgumentException("This kind of action is not known.", nameof(action)),
+            };
+        }
+
+        /// <summary>
+        /// The searches that take the inventory into account count costs in ints, scaled up so that prices can be fractions of an action (see ReducedSearch).
+        /// A cost at or above this is more than they can count, and they treat it as impossible. Before hard acquisitions had a weight that only ruled out plans of a quarter of a million actions.
+        /// Now a plan that needs 36 hard acquisitions, which is the most that any Monster of the real games takes at any progress level, comes to more than half of it (see TestHardWeights).
+        /// </summary>
+        public const int MaxCost = ReducedSearch.MaxActions;
 
         // Labels of up to this many bits are packed into one value (see ReducedSearch.Bits128). A search whose labels would need more is left to the count search.
         private const int PackedLabelBits = 128;
@@ -72,16 +97,22 @@ namespace Yggdrasil.Main
 
         /// <summary>
         /// Given the GameData record, an inventory, a target monster and the current progress level,
-        /// returns the shortest possible list of actions that the player would have to do to create the target monster, in the exact order that the player would have to do them.
+        /// returns the best possible list of actions that the player would have to do to create the target monster, in the exact order that the player would have to do them.
+        ///
+        /// The best list is the one that costs the least, and what a list costs is defined at SolverIndexUtils.HardAcquisitionWeight. In short:
+        /// first it has as few hard acquisitions as possible (scouting a metal slime, hatching an egg-only Monster, obtaining a Monster by special means),
+        /// then it uses up as little as possible of the hard Monsters that the player owns (the ones that cannot be made without a hard acquisition), and then it is as short as possible.
+        /// So with nothing that is hard to get involved, it is simply the shortest list. And a hard Monster is only in it where there is no way around one.
+        ///
         /// The actions are ordered such that SynthActions are done as early as possible. This is because scouting the same Monster gets harder in the game, the more copies of that Monster the player already has in their inventory.
         /// A Monster that the player owns goes into the first action that wants one of its kind (see PlanTree.ToActions).
         /// If the targetMonster is already in the inventory, returns an empty list.
         /// If the targetMonster cannot be created at the current progressLevel, also returns an empty list.
         /// An example of this: Metal King Slime cannot be made at the start of the game, as Metal Slimes cannot be scouted at progressLevel 0. However, Metal Slimes can be scouted at later progressLevels.
         ///
-        /// The list is always the shortest possible one: this is SolveWithLimit without a search limit.
+        /// The list is always the best possible one: this is SolveWithLimit without a search limit.
         /// Most inputs take well under a millisecond. The slowest ones take a few tenths of a second: those have a large inventory in which many different Monsters are each wanted more often than the player owns them.
-        /// A caller that would rather have a good plan after a bounded amount of work than the shortest plan after an unknown amount can call SolveWithLimit.
+        /// A caller that would rather have a good plan after a bounded amount of work than the best plan after an unknown amount can call SolveWithLimit.
         /// </summary>
         /// <param name="gameData">A record containing pre-computed data structures designed to make this Solve method fast.</param>
         /// <param name="inventory">Contains the monsters the player currently has. I.e. 2 King Slimes, 1 Slime, 3 Platypunks</param>
@@ -94,74 +125,78 @@ namespace Yggdrasil.Main
         }
 
         /// <summary>
-        /// Does what Solve does, but stops searching after about searchLimit search steps, and also returns whether the list of actions is proven to be the shortest possible one.
-        /// With a searchLimit of long.MaxValue the result is always the shortest possible list. With a lower limit it is the best list that was found, which usually is the shortest one too.
+        /// Does what Solve does, but stops searching after about searchLimit search steps, and also returns whether the list of actions is proven to be the best possible one, and what it costs.
+        /// With a searchLimit of long.MaxValue the result is always the best possible list. With a lower limit it is the best list that was found, which usually is the best one too.
         ///
-        /// Finding the shortest list is easy for most inputs. It gets hard when many different owned Monsters are each wanted more often than the player owns them,
+        /// Finding the best list is easy for most inputs. It gets hard when many different owned Monsters are each wanted more often than the player owns them,
         /// because then every way of dividing them over the plan has to be considered. The search limit bounds the time and memory spent on that.
         /// It counts steps of the search rather than time (a step is roughly ten nanoseconds on a desktop computer), so the same arguments always produce the same result. This is a pure function, like Solve.
         ///
         /// How it works:
-        /// A plan is a tree. The target is the root, every Monster in the tree is either taken from the inventory (free), acquired (1 action), or synthesized (1 action plus its ingredients).
+        /// A plan is a tree. The target is the root, every Monster in the tree is either taken from the inventory (free), acquired, or synthesized (which costs what the Synthesis costs, plus its ingredients).
+        /// What an acquisition and a Synthesis cost is up to SolverIndex.GetAcquireCost and GetSynthCost: 1 where nothing hard is involved, and as much as thousands of those where something is.
+        /// Nothing in the search depends on what those numbers are, only on every action having one, of at least 1. Where the comments below speak of "actions", they mean units of cost.
         /// 1. With an empty inventory every ingredient has to be made separately, so each Monster has one cheapest cost. Those are precomputed per progress level (SolverIndex.ScratchCosts).
         /// 2. Pretending that every owned Monster is available in unlimited supply gives a lower bound on the real cost. If that bound equals the from-scratch cost, the inventory cannot help and the from-scratch plan is returned.
         /// 3. Otherwise only the part of the synthesis graph where the inventory can matter is kept (ReducedSearch).
-        ///    The lower bound is tightened by putting a price on the owned Monsters that are in short supply (ReducedSearch.TunePrices), and a greedy search finds a first plan (ReducedSearch.Dive).
-        /// 4. While the best plan costs more than the lower bound, searches close the gap. First a narrow label search (ReducedSearch.Improve), which is fast and usually finds the shortest plan, or one close to it.
-        ///    Then two exact searches take turns, until one of them has proven which plan is the shortest:
+        ///    The plan to beat is the from-scratch plan, with the player's own Monsters taken out of it wherever the plan comes to one.
+        ///    The lower bound is tightened by putting a price on the owned Monsters that are in short supply (ReducedSearch.TunePrices), and a greedy search looks for a better plan (ReducedSearch.Dive).
+        /// 4. While the best plan costs more than the lower bound, searches close the gap. First a narrow label search (ReducedSearch.Improve), which is fast and usually finds the cheapest plan, or one close to it.
+        ///    Then two exact searches take turns, until one of them has proven which plan is the cheapest:
         ///    - The label search (ReducedSearch.Improve again, keeping more and more labels until it leaves nothing out) looks for a plan of at most "goal" actions, where the goal starts at the lower bound:
-        ///      a search that finds nothing proves that every plan costs more than the goal, and the first search that finds a plan has found the shortest one.
+        ///      a search that finds nothing proves that every plan costs more than the goal, and the first search that finds a plan has found the cheapest one.
         ///      It is fast when few different owned Monsters are in short supply, and hopeless when dozens are.
         ///    - The count search (ReducedSearch.Branch) is a branch and bound on how often each recipe is used, with a linear program for its bounds.
         ///      It hardly notices how many owned Monsters are in short supply, but it can take long over a small input that the label search finishes at once.
         ///    A turn is an amount of work that doubles every round, so together they take at most a few times as long as the faster one would have taken alone.
-        /// 5. If the from-scratch plan, with the player's own Monsters taken out of it wherever the plan comes to one, is as short as the best plan, then it is the plan that is returned.
+        /// 5. The plan to beat of step 3 is the plan that is returned, unless a search found one that costs less.
         ///    The actions of the plan are then put in order (PlanTree.ToActions).
         ///
-        /// Steps 1 to 4 decide how long the list is, and step 5 which list of that length it is and in what order. Step 5 is there for a caller that solves again
+        /// Steps 1 to 4 decide what the list costs, and step 5 which list of that cost it is and in what order. Step 5 is there for a caller that solves again
         /// after the player has done the first action of the list, like the web app: the answer is then the rest of the list, in the same order, for every list
-        /// that came out of the from-scratch plan. (Where the player's Monsters open up other ways to the target, the searches of steps 3 and 4 return the first shortest plan
-        /// that they come across, and after an action that can be another plan of the same length.)
+        /// that came out of the from-scratch plan. (Where the player's Monsters open up other ways to the target, the searches of steps 3 and 4 return the first cheapest plan
+        /// that they come across, and after an action that can be another plan of the same cost.)
         /// </summary>
         /// <param name="gameData">A record containing pre-computed data structures designed to make this method fast.</param>
         /// <param name="inventory">Contains the monsters the player currently has. I.e. 2 King Slimes, 1 Slime, 3 Platypunks</param>
         /// <param name="targetMonster">Contains the monster the player wants to add to their inventory. I.e., Zoma</param>
         /// <param name="progressLevel">Contains an int between 0 and 34 inclusive, that represents the current progress level in the game.</param>
-        /// <param name="searchLimit">The number of search steps after which the search gives up on proving that its best plan is the shortest. Not negative. long.MaxValue for no limit.</param>
+        /// <param name="searchLimit">The number of search steps after which the search gives up on proving that its best plan is the best there is. Not negative. long.MaxValue for no limit.</param>
         /// <returns></returns>
         public static Solution SolveWithLimit(GameData gameData, Dictionary<Monster, int> inventory, Monster targetMonster, int progressLevel, long searchLimit)
         {
-            return SolveWithLimit(gameData, inventory, targetMonster, progressLevel, searchLimit, UnknownLength, ExactSearch.Both);
+            return SolveWithLimit(gameData, inventory, targetMonster, progressLevel, searchLimit, UnknownCost, ExactSearch.Both);
         }
 
         /// <summary>
-        /// What to pass to SolveWithLimit as the known length by a caller that does not know it.
+        /// What to pass to SolveWithLimit as the known cost by a caller that does not know it.
         /// </summary>
-        public const int UnknownLength = -1;
+        public const int UnknownCost = -1;
 
         /// <summary>
-        /// SolveWithLimit for a caller that already knows how many actions the shortest list has, but not the list itself.
-        /// That is the case after the player has done the first action of a shortest list: what is left of it is a shortest list for the new inventory
-        /// (a shorter way to finish would have made the whole list shorter), so the answer for that inventory has one action fewer.
+        /// SolveWithLimit for a caller that already knows what the best list costs, but not the list itself.
+        /// That is the case after the player has done the first action of a best list: what is left of it is a best list for the new inventory
+        /// (a cheaper way to finish would have made the whole list cheaper), so the answer for that inventory costs what the list cost, less the cost of that action.
+        /// This is why costs are counted per action, with what is taken out of the inventory free: the Monster that the action made is in the inventory now, and it is the same Monster as before.
         ///
-        /// The result is the same list as without the known length. It only comes sooner: most of the work on a hard input is proving that no shorter list exists,
-        /// and here the search stops as soon as it has a list of the known length. IsShortest is then true on the caller's word.
-        /// So the length has to be right: with one that is too long, the result is a list of that length that claims to be the shortest. One that is too short changes nothing.
+        /// The result is the same list as without the known cost. It only comes sooner: most of the work on a hard input is proving that no cheaper list exists,
+        /// and here the search stops as soon as it has a list of the known cost. IsBest is then true on the caller's word.
+        /// So the cost has to be right: with one that is too high, the result is a list of that cost that claims to be the best. One that is too low changes nothing.
         /// </summary>
         /// <param name="gameData">A record containing pre-computed data structures designed to make this method fast.</param>
         /// <param name="inventory">Contains the monsters the player currently has. I.e. 2 King Slimes, 1 Slime, 3 Platypunks</param>
         /// <param name="targetMonster">Contains the monster the player wants to add to their inventory. I.e., Zoma</param>
         /// <param name="progressLevel">Contains an int between 0 and 34 inclusive, that represents the current progress level in the game.</param>
-        /// <param name="searchLimit">The number of search steps after which the search gives up on proving that its best plan is the shortest. Not negative. long.MaxValue for no limit.</param>
-        /// <param name="knownLength">The number of actions of the shortest list, or UnknownLength.</param>
+        /// <param name="searchLimit">The number of search steps after which the search gives up on proving that its best plan is the best there is. Not negative. long.MaxValue for no limit.</param>
+        /// <param name="knownCost">What the best list costs (see Solution.Cost), or UnknownCost.</param>
         /// <returns></returns>
-        public static Solution SolveWithLimit(GameData gameData, Dictionary<Monster, int> inventory, Monster targetMonster, int progressLevel, long searchLimit, int knownLength)
+        public static Solution SolveWithLimit(GameData gameData, Dictionary<Monster, int> inventory, Monster targetMonster, int progressLevel, long searchLimit, int knownCost)
         {
-            return SolveWithLimit(gameData, inventory, targetMonster, progressLevel, searchLimit, knownLength, ExactSearch.Both);
+            return SolveWithLimit(gameData, inventory, targetMonster, progressLevel, searchLimit, knownCost, ExactSearch.Both);
         }
 
         /// <summary>
-        /// Which of its two exact searches SolveWithLimit uses. The result is a shortest plan with every choice. The choice only exists for the tests, which check each search on its own.
+        /// Which of its two exact searches SolveWithLimit uses. The result is a cheapest plan with every choice. The choice only exists for the tests, which check each search on its own.
         /// </summary>
         internal enum ExactSearch
         {
@@ -191,13 +226,13 @@ namespace Yggdrasil.Main
         /// </summary>
         internal static Solution SolveWithLimit(GameData gameData, Dictionary<Monster, int> inventory, Monster targetMonster, int progressLevel, long searchLimit, ExactSearch exactSearch)
         {
-            return SolveWithLimit(gameData, inventory, targetMonster, progressLevel, searchLimit, UnknownLength, exactSearch);
+            return SolveWithLimit(gameData, inventory, targetMonster, progressLevel, searchLimit, UnknownCost, exactSearch);
         }
 
         /// <summary>
         /// What every SolveWithLimit above comes down to.
         /// </summary>
-        internal static Solution SolveWithLimit(GameData gameData, Dictionary<Monster, int> inventory, Monster targetMonster, int progressLevel, long searchLimit, int knownLength, ExactSearch exactSearch)
+        internal static Solution SolveWithLimit(GameData gameData, Dictionary<Monster, int> inventory, Monster targetMonster, int progressLevel, long searchLimit, int knownCost, ExactSearch exactSearch)
         {
             ArgumentNullException.ThrowIfNull(gameData);
             ArgumentNullException.ThrowIfNull(inventory);
@@ -210,7 +245,7 @@ namespace Yggdrasil.Main
             int target = targetMonster.ID;
             if (target < 0 || target >= monsterCount)
             {
-                return new Solution([], true);
+                return new Solution([], true, 0);
             }
 
             int[] owned = new int[monsterCount];
@@ -223,22 +258,22 @@ namespace Yggdrasil.Main
             }
             if (owned[target] > 0)
             {
-                return new Solution([], true);
+                return new Solution([], true, 0);
             }
 
             int[] scratchCosts = index.ScratchCosts[level];
-            if (knownLength < 0 || knownLength >= Unobtainable)
+            if (knownCost < 0 || knownCost >= Unobtainable)
             {
-                // Not a length that a plan can have.
-                knownLength = UnknownLength;
+                // Not a cost that a plan can have.
+                knownCost = UnknownCost;
             }
 
-            // Of the plans of one length, one is preferred to whatever the search comes up with: the from-scratch plan, with every Monster that the inventory holds taken from there
+            // Of the plans of one cost, one is preferred to whatever the search comes up with: the from-scratch plan, with every Monster that the inventory holds taken from there
             // where the plan first comes to it. (With an inventory that cannot help, that is the from-scratch plan itself.)
             // This is what makes the Solver agree with itself as the player follows such a plan. Doing its first action leaves an inventory for which what is left of the plan
             // is again this plan: the Monster that the action added is on hand, and what it used up is gone, along with the part of the from-scratch plan that would have made it.
-            // And what is left of a shortest plan is a shortest plan (a shorter way to finish would have made the whole plan shorter), so it is the one that is returned again.
-            // Without this the search would be free to return any other plan of that length, and the steps would change under the player's hands.
+            // And what is left of a cheapest plan is a cheapest plan (a cheaper way to finish would have made the whole plan cheaper), so it is the one that is returned again.
+            // Without this the search would be free to return any other plan of that cost, and the steps would change under the player's hands.
             PlanTree? preferredPlan = null;
             int preferredCost = Unobtainable;
             if (scratchCosts[target] != Unobtainable)
@@ -246,28 +281,29 @@ namespace Yggdrasil.Main
                 preferredPlan = new PlanTree(gameData, level);
                 preferredPlan.ExpandFromScratch(preferredPlan.Add(target, PlanTree.NoParent), (int[])owned.Clone());
                 preferredCost = preferredPlan.Cost;
-                if (preferredCost == knownLength)
+                if (preferredCost == knownCost)
                 {
-                    // No plan is shorter, so this is the one that any search would end with.
-                    return new Solution(preferredPlan.ToActions(), true);
+                    // No plan is cheaper, so this is the one that any search would end with.
+                    return new Solution(preferredPlan.ToActions(), true, preferredCost);
                 }
             }
 
             int[] relaxedCosts = index.ComputeRelaxedCosts(scratchCosts, owned);
             if (relaxedCosts[target] == Unobtainable)
             {
-                return new Solution([], true);
+                return new Solution([], true, 0);
             }
 
-            // The from-scratch plan is the plan to beat. A null plan means "use the from-scratch plan".
-            int bestCost = scratchCosts[target];
-            PlanTree? bestPlan = null;
+            // The preferred plan is the plan to beat: a search only has to look for plans that cost less.
+            // It can cost far less than the from-scratch plan, where it takes a hard Monster out of the inventory that the from-scratch plan has to go and get.
+            int bestCost = preferredCost;
+            PlanTree? bestPlan = preferredPlan;
             int lowerBound = relaxedCosts[target];
 
-            // True as long as there is something to search for: a plan that is shorter than the best one so far may exist.
-            // With a known length there is none once the best plan has that length. A search only ever replaces the best plan by a shorter one,
-            // so stopping there returns the plan that the search would have returned after going on to prove that it is the shortest.
-            bool Open() => lowerBound < bestCost && bestCost != knownLength;
+            // True as long as there is something to search for: a plan that is cheaper than the best one so far may exist.
+            // With a known cost there is none once the best plan has that cost. A search only ever replaces the best plan by a cheaper one,
+            // so stopping there returns the plan that the search would have returned after going on to prove that it is the cheapest.
+            bool Open() => lowerBound < bestCost && bestCost != knownCost;
 
             if (Open())
             {
@@ -307,7 +343,7 @@ namespace Yggdrasil.Main
                 }
                 if (Open())
                 {
-                    // A first plan, found greedily. If it costs exactly the lower bound, it is the shortest.
+                    // A first plan, found greedily. If it costs exactly the lower bound, it is the cheapest.
                     search.Dive(bestCost);
                     if (search.BestPlan != null)
                     {
@@ -316,7 +352,7 @@ namespace Yggdrasil.Main
                     }
                 }
 
-                int builtFor = scratchCosts[target];
+                int builtFor = preferredCost;
                 bool narrowed = false;
                 int step = 1;
                 long previousWork = 0;
@@ -345,7 +381,7 @@ namespace Yggdrasil.Main
                     int maxBits = counting ? PackedLabelBits : int.MaxValue;
                     if (!narrowed)
                     {
-                        // A narrow label search. It is fast, and usually finds a plan that is the shortest one, or close to it.
+                        // A narrow label search. It is fast, and usually finds a plan that is the cheapest one, or close to it.
                         narrowed = true;
                         if (search.Improve(bestCost, NarrowLabelsPerNode, Math.Min(limitLeft, NarrowSearchLimit), lowerBound, maxBits))
                         {
@@ -384,7 +420,7 @@ namespace Yggdrasil.Main
                     }
 
                     // An exact label search for a plan of at most "goal" actions. The goal starts at the lower bound: a search for cheap plans only is a small search.
-                    // A search that finds nothing raises the lower bound, and the first search that finds something has found the shortest plan.
+                    // A search that finds nothing raises the lower bound, and the first search that finds something has found the cheapest plan.
                     if (bestCost == Unobtainable && lowerBound >= ReducedSearch.FarActions)
                     {
                         // The prices say that a plan, if there is one at all, is far longer than any plan that is likely to exist. Going up goal by goal would take long, so search without a goal.
@@ -442,31 +478,41 @@ namespace Yggdrasil.Main
                 bestCost = preferredCost;
                 bestPlan = preferredPlan;
             }
-            bool isShortest = lowerBound >= bestCost || bestCost == knownLength;
-            return new Solution(bestPlan == null ? [] : bestPlan.ToActions(), isShortest);
+            bool isBest = lowerBound >= bestCost || bestCost == knownCost;
+            return new Solution(bestPlan == null ? [] : bestPlan.ToActions(), isBest, bestPlan == null ? 0 : bestCost);
         }
 
         /// <summary>
-        /// For every Monster, the fewest actions needed to get it if every owned Monster was available in unlimited supply.
+        /// For every Monster, the lowest cost at which it can be had if every owned Monster was available in unlimited supply.
         /// This never overestimates the real cost, because the real inventory is a restriction of that.
         /// Starts from the from-scratch costs, and only lowers the costs of the Monsters that the inventory helps with.
+        ///
+        /// This loop looks at tens of thousands of Syntheses for every owned Monster, so it does not ask what each of them costs. It works with what a Monster "weighs":
+        /// its cost plus HardnessWeight * its hardness. A Synthesis costs 1 plus that weight for the hardness that it loses (SolverIndex.GetSynthCost),
+        /// so the result of a Synthesis always weighs exactly 1 more than its ingredients together.
         /// </summary>
         private static int[] ComputeRelaxedCosts(this SolverIndex index, int[] scratchCosts, int[] owned)
         {
-            int[] costs = (int[])scratchCosts.Clone();
-            PriorityQueue<int, int> queue = new();
-            for (int monster = 0; monster < costs.Length; monster++)
+            // Four of these, which is the most that a Synthesis adds up, are still far from overflowing.
+            const long None = long.MaxValue / 8;
+            int[] hardness = index.Hardness;
+            long[] weights = new long[scratchCosts.Length];
+            PriorityQueue<int, long> queue = new();
+            for (int monster = 0; monster < weights.Length; monster++)
             {
+                long hard = (long)HardnessWeight * hardness[monster];
+                weights[monster] = scratchCosts[monster] == Unobtainable ? None : scratchCosts[monster] + hard;
                 if (owned[monster] > 0)
                 {
-                    costs[monster] = 0;
-                    queue.Enqueue(monster, 0);
+                    // Free, which leaves the weight of its hardness.
+                    weights[monster] = hard;
+                    queue.Enqueue(monster, hard);
                 }
             }
 
-            while (queue.TryDequeue(out int monster, out int cost))
+            while (queue.TryDequeue(out int monster, out long weight))
             {
-                if (cost != costs[monster])
+                if (weight != weights[monster])
                 {
                     continue;
                 }
@@ -474,21 +520,27 @@ namespace Yggdrasil.Main
                 {
                     int synthId = index.UsedIn[i];
                     int result = index.SynthResults[synthId];
-                    if (costs[result] <= cost + 1)
+                    if (weights[result] <= weight + 1)
                     {
                         continue;
                     }
                     long sum = 1;
                     for (int j = index.SynthIngredientStarts[synthId]; j < index.SynthIngredientStarts[synthId + 1]; j++)
                     {
-                        sum += costs[index.SynthIngredients[j]];
+                        sum += weights[index.SynthIngredients[j]];
                     }
-                    if (sum < costs[result])
+                    if (sum < weights[result])
                     {
-                        costs[result] = (int)sum;
-                        queue.Enqueue(result, (int)sum);
+                        weights[result] = sum;
+                        queue.Enqueue(result, sum);
                     }
                 }
+            }
+
+            int[] costs = new int[weights.Length];
+            for (int monster = 0; monster < costs.Length; monster++)
+            {
+                costs[monster] = weights[monster] >= None ? Unobtainable : (int)(weights[monster] - ((long)HardnessWeight * hardness[monster]));
             }
             return costs;
         }
@@ -520,16 +572,21 @@ namespace Yggdrasil.Main
             }
 
             /// <summary>
-            /// The number of actions in the plan.
+            /// What the plan costs: the costs of its actions, added up. What it takes from the inventory is free.
             /// </summary>
             public int Cost
             {
                 get
                 {
                     int cost = 0;
-                    foreach (byte kind in kinds)
+                    for (int node = 0; node < kinds.Count; node++)
                     {
-                        cost += kind is Acquired or Synthesized ? 1 : 0;
+                        cost += kinds[node] switch
+                        {
+                            Acquired => index.GetAcquireCost(level, monsters[node]),
+                            Synthesized => index.GetSynthCost(synths[node]),
+                            _ => 0,
+                        };
                     }
                     return cost;
                 }
@@ -824,7 +881,7 @@ namespace Yggdrasil.Main
         /// <summary>
         /// The search for plans that use the inventory. It works on a reduced copy of the synthesis graph that only holds what the inventory can influence:
         /// - A node is a Monster that is cheaper to get with the inventory than without it ("reducible"). Every other Monster always costs its from-scratch cost, and is folded into the recipes as a fixed cost.
-        /// - A recipe is a Synthesis reduced to its reducible ingredients. Syntheses of the same Monster with the same reducible ingredients only differ in fixed cost, so only the cheapest is kept.
+        /// - A recipe is a Synthesis reduced to its reducible ingredients: what the Synthesis itself costs, plus its fixed costs. Syntheses of the same Monster with the same reducible ingredients only differ in that cost, so only the cheapest is kept.
         ///   This collapses the hundreds of interchangeable family * family Syntheses into a handful of recipes.
         /// - Recipes that cannot be part of a plan cheaper than the cost to beat are left out.
         ///
@@ -835,12 +892,14 @@ namespace Yggdrasil.Main
         /// - Improve finds better plans, and the best plan, with a label search (LabelSearch).
         /// - Branch does the same with a count search (CountSearch), which is the faster of the two when many different owned Monsters are in short supply.
         ///
-        /// Costs in this class are scaled by Scale, so that prices can be fractions of an action.
+        /// Costs in this class are scaled by Scale, so that prices can be fractions of an action. An "action" here is the unit of cost: what an action costs that involves nothing hard.
+        /// An acquisition that costs exactly that (SolverIndex.IsEasyAcquisition) is what "can be acquired" means in this class. A hard acquisition is the from-scratch plan of its Monster instead,
+        /// at its own cost, and that Monster's Syntheses are ways to do without it.
         /// </summary>
         private sealed class ReducedSearch
         {
             private const int Scale = 1 << 12;
-            // Costs at or above this (about 262000 actions) are treated as impossible. This keeps all sums far from overflowing.
+            // Costs at or above this (about 262000 actions) are treated as impossible. This keeps all sums far from overflowing. See SolverUtils.MaxCost.
             private const int Infinite = int.MaxValue / 2;
             public const int MaxActions = Infinite / Scale;
             private const int OptionScratch = -1;
@@ -874,9 +933,9 @@ namespace Yggdrasil.Main
             private const int LevelTolerance = Scale / 512;
             private const int CloseTolerance = Scale / 64;
             /// <summary>
-            /// Where there is no plan to beat, the prices are not tuned further than a bound of this many actions.
+            /// Where there is no plan to beat, the prices are not tuned further than a bound of this many actions: a plan that costs more is unlikely to exist. (The costliest plan of the real games has 36 hard acquisitions.)
             /// </summary>
-            public const int FarActions = 4096;
+            public const int FarActions = 40 * HardAcquisitionWeight;
             private const int Root = 0;
 
             private readonly GameData gameData;
@@ -973,7 +1032,7 @@ namespace Yggdrasil.Main
                 this.relaxedCosts = relaxedCosts;
                 index = gameData.SolverIndex;
                 scratchCosts = index.ScratchCosts[level];
-                byte[] acquireKinds = index.AcquireKinds[level];
+                int[] hardness = index.Hardness;
 
                 monsterNodes = new int[index.MonsterCount];
                 Array.Fill(monsterNodes, -1);
@@ -1025,12 +1084,16 @@ namespace Yggdrasil.Main
                     expanded[node] = true;
                     int monster = monsters[node];
                     starts[node] = results.Count;
-                    if (acquireKinds[monster] == NotAcquirable)
+                    if (!index.IsEasyAcquisition(level, monster))
                     {
                         candidates.Clear();
                         candidateByKey.Clear();
 
-                        // For every ingredient of a 2 ingredient Synthesis of this Monster, the partner that is cheapest to make from scratch. Found when the first Synthesis needs it.
+                        // What a Monster adds to the cost of a 2 ingredient Synthesis of this node's Monster, when the Monster itself costs "cost": that, and its part of what the Synthesis costs
+                        // (SolverIndex.GetSynthCost: the rest of that is the same for every Synthesis of one result).
+                        long Added(int cost, int ingredient) => cost == Unobtainable ? long.MaxValue : cost + ((long)HardnessWeight * hardness[ingredient]);
+
+                        // For every ingredient of a 2 ingredient Synthesis of this Monster, the partner that adds the least when it is made from scratch. Found when the first Synthesis needs it.
                         int stamp = node + 1;
                         bool partnersKnown = false;
                         void Partner(int ingredient, int partner)
@@ -1042,28 +1105,31 @@ namespace Yggdrasil.Main
                                 return;
                             }
                             int best = bestPartners[ingredient];
-                            int difference = scratchCosts[partner] - scratchCosts[best];
-                            if (difference == 0)
+                            long partnerAdds = Added(scratchCosts[partner], partner);
+                            long bestAdds = Added(scratchCosts[best], best);
+                            if (partnerAdds == bestAdds)
                             {
-                                difference = relaxedCosts[partner] - relaxedCosts[best];
+                                partnerAdds = Added(relaxedCosts[partner], partner);
+                                bestAdds = Added(relaxedCosts[best], best);
                             }
-                            if (difference < 0 || (difference == 0 && partner < best))
+                            if (partnerAdds < bestAdds || (partnerAdds == bestAdds && partner < best))
                             {
                                 bestPartners[ingredient] = partner;
                             }
                         }
                         // An ingredient that is not owned always has to be made, which costs at least its relaxed cost.
-                        // If its partner can also be combined with a Monster that costs no more than that from scratch, the Synthesis can never be the better choice.
+                        // If its partner can also be combined with a Monster that adds no more than that when it is made from scratch, the Synthesis can never be the better choice.
                         bool Dominated(int ingredient, int partner) =>
-                            owned[ingredient] == 0 && bestPartners[partner] != ingredient && scratchCosts[bestPartners[partner]] <= relaxedCosts[ingredient];
+                            owned[ingredient] == 0 && bestPartners[partner] != ingredient && Added(scratchCosts[bestPartners[partner]], bestPartners[partner]) <= Added(relaxedCosts[ingredient], ingredient);
 
                         for (int i = index.ProducedByStarts[monster]; i < index.ProducedByStarts[monster + 1]; i++)
                         {
                             int synthId = index.ProducedBy[i];
                             int firstIngredient = index.SynthIngredientStarts[synthId];
                             int endIngredient = index.SynthIngredientStarts[synthId + 1];
-                            long lower = 1;
-                            long fixedCost = 1;
+                            // What the Synthesis itself costs (SolverIndex.GetSynthCost), counted along with its ingredients: this loop is the one that takes the time.
+                            long lower = 1 - ((long)HardnessWeight * hardness[monster]);
+                            long fixedCost = lower;
                             int count = 0;
                             bool usable = true;
                             for (int j = firstIngredient; j < endIngredient; j++)
@@ -1075,7 +1141,9 @@ namespace Yggdrasil.Main
                                     usable = false;
                                     break;
                                 }
-                                lower += relaxed;
+                                long hard = (long)HardnessWeight * hardness[ingredient];
+                                lower += relaxed + hard;
+                                fixedCost += hard;
                                 if (relaxed < scratchCosts[ingredient])
                                 {
                                     reducible[count++] = ingredient;
@@ -1169,7 +1237,7 @@ namespace Yggdrasil.Main
                 {
                     int monster = nodeMonsters[node];
                     nodeOwned[node] = Math.Min(owned[monster], MaxUses);
-                    nodeAcquirable[node] = acquireKinds[monster] != NotAcquirable;
+                    nodeAcquirable[node] = index.IsEasyAcquisition(level, monster);
                     nodeScratch[node] = !nodeAcquirable[node] && scratchCosts[monster] < MaxActions ? scratchCosts[monster] * Scale : Infinite;
                 }
 
