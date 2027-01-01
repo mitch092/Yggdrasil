@@ -2,7 +2,7 @@
 
 ## MetalKid's Databases
 
-The game data in `Yggdrasil/Data/*/raw` and the images in `WebApp/wwwroot/sprites` and `WebApp/wwwroot/icons` are taken from
+The game data in `Yggdrasil.Baker/Data/*/raw` and the images in `WebApp/wwwroot/sprites` and `WebApp/wwwroot/icons` are taken from
 [MetalKid's Databases](https://github.com/MetalKid/Databases), which is published under the following license.
 (The pictures of the four egg grades were cut out of their black background; everything else is unchanged.)
 

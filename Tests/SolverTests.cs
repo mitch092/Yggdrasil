@@ -2,15 +2,17 @@
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using Yggdrasil.Json;
+using Yggdrasil.Baker.Json;
+using Yggdrasil.Baker.Rules;
+using Yggdrasil.Games;
 using Yggdrasil.Main;
-using static Yggdrasil.Json.GameJsonUtils;
-using static Yggdrasil.Json.HardToScoutJsonUtils;
-using static Yggdrasil.Json.LocationJsonUtils;
-using static Yggdrasil.Json.LocationProgressionJsonUtils;
-using static Yggdrasil.Json.MonsterJsonUtils;
-using static Yggdrasil.Json.MonsterLocationJsonUtils;
-using static Yggdrasil.Json.MonsterSynthesisJsonUtils;
+using static Yggdrasil.Baker.Json.GameJsonUtils;
+using static Yggdrasil.Baker.Json.HardToScoutJsonUtils;
+using static Yggdrasil.Baker.Json.LocationJsonUtils;
+using static Yggdrasil.Baker.Json.LocationProgressionJsonUtils;
+using static Yggdrasil.Baker.Json.MonsterJsonUtils;
+using static Yggdrasil.Baker.Json.MonsterLocationJsonUtils;
+using static Yggdrasil.Baker.Json.MonsterSynthesisJsonUtils;
 using static Yggdrasil.Main.GameDataUtils;
 using static Yggdrasil.Main.SolverIndexUtils;
 using static Yggdrasil.Main.SolverUtils;
@@ -20,16 +22,16 @@ namespace Tests
     [TestClass]
     public sealed partial class SolverTests
     {
-        private static readonly Lazy<GameData> s_gameData = new(() => GameDataUtils.GetGameData(Game.Dqm3));
-        private static readonly Lazy<GameData> s_dqm4 = new(() => GameDataUtils.GetGameData(Game.Dqm4));
+        private static readonly Lazy<GameData> s_gameData = new(() => BakedGames.GetGameData(Game.Dqm3));
+        private static readonly Lazy<GameData> s_dqm4 = new(() => BakedGames.GetGameData(Game.Dqm4));
 
         private static GameData RealGameData => s_gameData.Value;
 
         private static GameData GetData(Game game) => game == Game.Dqm3 ? s_gameData.Value : s_dqm4.Value;
 
-        // The Syntheses of the two games from before the ones were dropped that take hard Monsters without needing to (SolverIndexUtils.CreateSolverIndex).
-        private static readonly Lazy<List<(int Result, int[] Ingredients)>> s_allSyntheses = new(() => HardMonsters.GetSyntheses(CreateSolverIndex(s_gameData.Value, dropHardSyntheses: false)));
-        private static readonly Lazy<List<(int Result, int[] Ingredients)>> s_allSynthesesDqm4 = new(() => HardMonsters.GetSyntheses(CreateSolverIndex(s_dqm4.Value, dropHardSyntheses: false)));
+        // The Syntheses of the two games from before the ones were dropped that take hard Monsters without needing to (SolverIndexBuilder.Build).
+        private static readonly Lazy<List<(int Result, int[] Ingredients)>> s_allSyntheses = new(() => HardMonsters.GetSyntheses(SolverIndexBuilder.Build(s_gameData.Value, dropHardSyntheses: false)));
+        private static readonly Lazy<List<(int Result, int[] Ingredients)>> s_allSynthesesDqm4 = new(() => HardMonsters.GetSyntheses(SolverIndexBuilder.Build(s_dqm4.Value, dropHardSyntheses: false)));
 
         private static List<(int Result, int[] Ingredients)> GetAllSyntheses(Game game) => game == Game.Dqm3 ? s_allSyntheses.Value : s_allSynthesesDqm4.Value;
 
@@ -1090,7 +1092,7 @@ namespace Tests
 
             List<LocationJson> locationsJson = [new(1, "L0", "l0"), new(2, "L1", "l1")];
             List<LocationProgression> locationProgressionsJson = [new("L0", 1), new("L1", 2)];
-            return GameDataUtils.GetGameData(Game.Dqm3, new GameJson(monstersJson, synthesesJson, monsterLocationsJson, locationsJson, locationProgressionsJson, [], [], [], [], [], [], hardToScoutJson));
+            return GameDataBuilder.Build(Game.Dqm3, new GameJson(monstersJson, synthesesJson, monsterLocationsJson, locationsJson, locationProgressionsJson, [], [], [], [], [], [], hardToScoutJson));
         }
     }
 }

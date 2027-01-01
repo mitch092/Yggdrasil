@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<OutputType>Exe</OutputType>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<!-- The data files are part of the program: it needs nothing else to do its work, and a new or changed file makes it a newer program, which is what gets it run again. -->
+		<EmbeddedResource Include="Data\**" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="..\Yggdrasil\Yggdrasil.csproj" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<!-- The tests check a step of the rules against the index from before that step, through an internal overload of SolverIndexBuilder.Build. -->
+		<InternalsVisibleTo Include="Tests" />
+	</ItemGroup>
+
+</Project>

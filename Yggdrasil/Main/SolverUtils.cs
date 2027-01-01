@@ -5019,6 +5019,14 @@ namespace Yggdrasil.Main
                                     break;
                                 }
                             }
+                            else
+                            {
+                                // A plan that costs too much to be one that this search is after, and that the threshold let through all the same: the threshold allows for every
+                                // Monster that the player owns, and this plan takes fewer. It is left out like everything else that costs too much, and the search has to say so.
+                                // It did not, for as long as it existed: a search for plans below a goal that met nothing but such a plan reported that it had left nothing out,
+                                // which the caller takes to mean that no plan is cheaper than the best one so far, and the best one so far was proven to be the shortest.
+                                Pruned = true;
+                            }
                             continue;
                         }
 

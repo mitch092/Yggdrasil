@@ -9,6 +9,10 @@
 
 	<ItemGroup>
 		<ProjectReference Include="..\Yggdrasil\Yggdrasil.csproj" />
+		<!-- The games as the web app has them. -->
+		<ProjectReference Include="..\Yggdrasil.Games\Yggdrasil.Games.csproj" />
+		<!-- The rules that made them, which also make the games that the tests make up, and the data files. -->
+		<ProjectReference Include="..\Yggdrasil.Baker\Yggdrasil.Baker.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>

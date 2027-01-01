@@ -17,7 +17,9 @@ Everything runs in the browser. There is no server, and nothing you enter leaves
 
 ## How it works
 
-- `Yggdrasil/` is a class library with the game data (json, embedded) and the solver. `SolverUtils.Solve` is a pure function that returns a shortest plan; see the comments in `Main/SolverUtils.cs` for how, and why the answer is exact. Which recipes it may use is decided when the data is loaded (`Main/SolverIndexUtils.cs`).
+- `Yggdrasil/` is a class library with what a game is made of and the solver. `SolverUtils.Solve` is a pure function that returns a shortest plan; see the comments in `Main/SolverUtils.cs` for how, and why the answer is exact.
+- `Yggdrasil.Baker/` is a console program that makes the games when the solution is built: it has the data files (json) and the rules of the games (which recipes a plan may use is decided here, in `Rules/SolverIndexBuilder.cs`), and it writes what comes out as C# code.
+- `Yggdrasil.Games/` is that code, compiled: the two games as constants. Its project runs the Baker before it compiles, so nothing about a game is read or worked out in the browser, and a mistake in the data stops the build.
 - `WebApp/` is a Blazor WebAssembly app. The solver runs in a web worker, so the page never waits for it. Changes go into a channel that holds one job (a newer one replaces a waiting one), and a single loop feeds the solver from it.
 - `Tests/` checks the data against exact counts, and the solver against brute-force searches and against itself on random made-up games (`CLAUDE.md` says how to run those for hours).
 
@@ -47,7 +49,7 @@ dotnet test
 
 The tests assert exact counts, so they fail when the data has changed. Check that the new numbers make sense, then update them.
 
-Two things are maintained by hand, in `Yggdrasil/Data/*/reference`: the order in which locations unlock, and (for DQM3) where each grade of egg starts to appear. The DQM4 order is partly inferred from the game's map numbering; corrections are welcome.
+Two things are maintained by hand, in `Yggdrasil.Baker/Data/*/reference`: the order in which locations unlock, and (for DQM3) where each grade of egg starts to appear. The DQM4 order is partly inferred from the game's map numbering; corrections are welcome.
 
 ## Credits
 

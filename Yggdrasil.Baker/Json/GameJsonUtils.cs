@@ -1,24 +1,24 @@
 using System.Collections.Generic;
 using Yggdrasil.Main;
-using static Yggdrasil.Json.EggGradeUnlockJsonUtils;
-using static Yggdrasil.Json.EggTypeJsonUtils;
-using static Yggdrasil.Json.EnvironmentJsonUtils;
-using static Yggdrasil.Json.HardToScoutJsonUtils;
-using static Yggdrasil.Json.LocationJsonUtils;
-using static Yggdrasil.Json.LocationProgressionJsonUtils;
-using static Yggdrasil.Json.MonsterJsonUtils;
-using static Yggdrasil.Json.MonsterLocationJsonUtils;
-using static Yggdrasil.Json.MonsterSynthesisJsonUtils;
-using static Yggdrasil.Json.SeasonJsonUtils;
-using static Yggdrasil.Json.TimeOfDayJsonUtils;
-using static Yggdrasil.Json.WeatherJsonUtils;
+using static Yggdrasil.Baker.Json.EggGradeUnlockJsonUtils;
+using static Yggdrasil.Baker.Json.EggTypeJsonUtils;
+using static Yggdrasil.Baker.Json.EnvironmentJsonUtils;
+using static Yggdrasil.Baker.Json.HardToScoutJsonUtils;
+using static Yggdrasil.Baker.Json.LocationJsonUtils;
+using static Yggdrasil.Baker.Json.LocationProgressionJsonUtils;
+using static Yggdrasil.Baker.Json.MonsterJsonUtils;
+using static Yggdrasil.Baker.Json.MonsterLocationJsonUtils;
+using static Yggdrasil.Baker.Json.MonsterSynthesisJsonUtils;
+using static Yggdrasil.Baker.Json.SeasonJsonUtils;
+using static Yggdrasil.Baker.Json.TimeOfDayJsonUtils;
+using static Yggdrasil.Baker.Json.WeatherJsonUtils;
 
-namespace Yggdrasil.Json
+namespace Yggdrasil.Baker.Json
 {
     public static class GameJsonUtils
     {
         /// <summary>
-        /// Every table of one game, as read from its data files. This is all that GameDataUtils.GetGameData needs,
+        /// Every table of one game, as read from its data files. This is all that GameDataBuilder.Build needs,
         /// so a made up game (the Solver tests use those) is just one of these with made up rows.
         /// A table that the game does not have is an empty list.
         /// </summary>

@@ -1,29 +1,49 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using Yggdrasil.Main;
 
-namespace Yggdrasil.Json
+namespace Yggdrasil.Baker.Json
 {
     public static class JsonUtils
     {
         /// <summary>
-        /// The name of the embedded resource that holds a data file: Yggdrasil.Data.[game].[folder].[file].json.
+        /// The name of the game's folder under Data, which is also part of the name of its embedded resources.
         /// </summary>
-        public static string GetResourcePath(Game game, string folder, string file) => $"Yggdrasil.Data.{GameUtils.GetDataFolder(game)}.{folder}.{file}.json";
+        public static string GetDataFolder(Game game) => game switch
+        {
+            Game.Dqm3 => "Dqm3",
+            Game.Dqm4 => "Dqm4",
+            _ => throw new ArgumentOutOfRangeException(nameof(game), game, "There is no data for this game."),
+        };
+
+        /// <summary>
+        /// The name of the embedded resource that holds a data file: Yggdrasil.Baker.Data.[game].[folder].[file].json.
+        /// The files are under Data in this project, and they are part of this program: it needs nothing else to do its work, and neither does a test that reads them.
+        /// </summary>
+        public static string GetResourcePath(Game game, string folder, string file) => $"Yggdrasil.Baker.Data.{GetDataFolder(game)}.{folder}.{file}.json";
 
         /// <summary>
         /// Reads an embedded json resource. Returns null if there is no such resource, which is how a table that a game does not have shows up.
-        /// The type information comes from GameJsonContext, so that nothing here needs reflection, which the trimmed web app could not rely on.
+        /// The type information comes from GameJsonContext, so that nothing here needs reflection.
         /// </summary>
         public static T? GetJsonObject<T>(string jsonResourceName, JsonTypeInfo<T> typeInfo)
         {
             using Stream? stream = typeof(JsonUtils).Assembly.GetManifestResourceStream(jsonResourceName);
             if (stream != null)
             {
-                return JsonSerializer.Deserialize(stream, typeInfo);
+                try
+                {
+                    return JsonSerializer.Deserialize(stream, typeInfo);
+                }
+                catch (JsonException exception)
+                {
+                    // With the name of the file: this message is all that a build shows of what went wrong.
+                    throw new InvalidDataException($"{jsonResourceName}: {exception.Message}", exception);
+                }
             }
             return default;
         }

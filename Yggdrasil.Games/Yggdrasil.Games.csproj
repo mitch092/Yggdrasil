@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<!-- This assembly is the games as code, and all of its code is written by Yggdrasil.Baker when it is built: there is no source file in this folder.
+	     The targets below run the Baker, which writes the code into this project's obj folder (Baked), and hand what it wrote to the compiler.
+	     The Baker only runs again when it is a newer program than the one that ran last: its data files are part of it, and the rules are in it or next to it (Yggdrasil.dll).
+	     It leaves a file alone that would not change, so a build after a change that makes no difference to the games compiles nothing here. -->
+
+	<PropertyGroup>
+		<!-- Visual Studio decides by the files that it knows whether a project needs building at all, and it does not know the Baker's. So it always asks, and the targets decide. -->
+		<DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
+		<!-- A build inside Visual Studio compiles a project whenever it is asked to build it, and leaves it to Visual Studio not to ask (the compiler is given an output that is never there,
+		     in case Visual Studio has a compiler of its own to hand the work to). This project is always asked, and its code is megabytes of numbers that take seconds to compile.
+		     Without this, the compiler goes by the files, as it does outside Visual Studio: a build that changes nothing about the games does not compile them again. -->
+		<UseHostCompilerIfAvailable>false</UseHostCompilerIfAvailable>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="..\Yggdrasil\Yggdrasil.csproj" />
+		<!-- Not a reference of this assembly: the Baker has to be built before this project is, and the item Baker says where it is.
+		     Nothing of the Baker is copied here (Private), and the projects that use this one do not get to see it (PrivateAssets). -->
+		<ProjectReference Include="..\Yggdrasil.Baker\Yggdrasil.Baker.csproj" ReferenceOutputAssembly="false" OutputItemType="Baker" Private="false" PrivateAssets="all" />
+	</ItemGroup>
+
+	<Target Name="PrepareToBakeGames" DependsOnTargets="ResolveProjectReferences">
+		<PropertyGroup>
+			<!-- The folder that the Baker writes to, as the Baker is given it, and with a separator at its end for the files in it. -->
+			<BakedPath>$([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)Baked'))</BakedPath>
+			<BakedFolder>$([MSBuild]::EnsureTrailingSlash('$(BakedPath)'))</BakedFolder>
+			<BakerFolder>@(Baker->'%(RootDir)%(Directory)')</BakerFolder>
+			<BakerHost>$(DOTNET_HOST_PATH)</BakerHost>
+			<BakerHost Condition="'$(BakerHost)' == ''">dotnet</BakerHost>
+		</PropertyGroup>
+		<ItemGroup>
+			<!-- The Baker and the assemblies that it runs with. -->
+			<BakerFile Include="$(BakerFolder)*.dll" />
+		</ItemGroup>
+	</Target>
+
+	<!-- Not in a design time build, which is what an editor does to find out what a project is made of: it builds nothing, so there may be no Baker to run. -->
+	<Target Name="BakeGames" DependsOnTargets="PrepareToBakeGames" Condition="'$(DesignTimeBuild)' != 'true'" Inputs="@(BakerFile)" Outputs="$(BakedFolder)Baked.stamp">
+		<Exec Command="&quot;$(BakerHost)&quot; &quot;@(Baker)&quot; &quot;$(BakedPath)&quot;" StandardOutputImportance="High" />
+		<Touch Files="$(BakedFolder)Baked.stamp" AlwaysCreate="true" />
+	</Target>
+
+	<Target Name="IncludeBakedGames" BeforeTargets="BeforeCompile" DependsOnTargets="PrepareToBakeGames;BakeGames">
+		<ItemGroup>
+			<Compile Include="$(BakedFolder)*.g.cs" />
+			<FileWrites Include="$(BakedFolder)*" />
+		</ItemGroup>
+	</Target>
+
+</Project>

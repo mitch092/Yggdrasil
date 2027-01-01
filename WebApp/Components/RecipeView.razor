@@ -54,7 +54,7 @@
         @<IngredientChip Ingredient="Recipe.Ingredients[index]" Highlight="Subject" RankNote="@RankNote(index)" OnClick="OnLookUp" />;
 
     /// <summary>
-    /// Which ranks a family ingredient takes. These are the rules by which the planner turns a recipe into pairs of Monsters (see SolverIndexUtils.CreateSolverIndex):
+    /// Which ranks a family ingredient takes. These are the rules by which a recipe is turned into pairs of Monsters when the solution is built (see the Baker's SolverIndexBuilder):
     /// next to a named Monster, a family member can have at most that Monster's rank; of two family members, one has the recipe's rank and the other at most that.
     /// </summary>
     private string? RankNote(int index)

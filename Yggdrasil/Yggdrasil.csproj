@@ -4,12 +4,11 @@
 	</PropertyGroup>
 
 	<ItemGroup>
-		<EmbeddedResource Include="Data\**" />
-	</ItemGroup>
-
-	<ItemGroup>
 		<!-- The solver tests check each of the Solver's searches on its own, through an internal overload of SolveWithLimit. -->
 		<InternalsVisibleTo Include="Tests" />
+		<!-- A GameData and its SolverIndex are made by the rules of the games (Yggdrasil.Baker), and by the code that the Baker writes (Yggdrasil.Games). -->
+		<InternalsVisibleTo Include="Yggdrasil.Baker" />
+		<InternalsVisibleTo Include="Yggdrasil.Games" />
 	</ItemGroup>
 
 </Project>

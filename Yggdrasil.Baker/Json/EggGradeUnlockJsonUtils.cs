@@ -2,7 +2,7 @@ using System.Collections.Generic;
 using System.Text.Json.Serialization;
 using Yggdrasil.Main;
 
-namespace Yggdrasil.Json
+namespace Yggdrasil.Baker.Json
 {
     public static class EggGradeUnlockJsonUtils
     {

@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using Yggdrasil.Baker.Rules;
 using Yggdrasil.Main;
 using static Yggdrasil.Main.GameDataUtils;
 using static Yggdrasil.Main.SolverIndexUtils;
@@ -13,7 +14,7 @@ namespace Tests
     /// the tests compare the two.
     ///
     /// A SolverIndex is only taken for its list of Syntheses. That is the index of a game, or the one from before the Syntheses were dropped that take hard Monsters without needing to
-    /// (SolverIndexUtils.CreateSolverIndex with dropHardSyntheses false): what is left is checked against what was there.
+    /// (SolverIndexBuilder.Build with dropHardSyntheses false): what is left is checked against what was there.
     /// </summary>
     internal static class HardMonsters
     {
@@ -104,12 +105,12 @@ namespace Tests
         }
 
         /// <summary>
-        /// Checks what SolverIndexUtils.CreateSolverIndex leaves of a game's Syntheses against the rule as it is put here: how hard every Monster is, and which Syntheses stay.
+        /// Checks what SolverIndexBuilder.Build leaves of a game's Syntheses against the rule as it is put here: how hard every Monster is, and which Syntheses stay.
         /// Returns the Syntheses from before any were dropped.
         /// </summary>
         public static List<(int Result, int[] Ingredients)> AssertSynthesesDropped(GameData gameData, string description)
         {
-            SolverIndex all = CreateSolverIndex(gameData, dropHardSyntheses: false);
+            SolverIndex all = SolverIndexBuilder.Build(gameData, dropHardSyntheses: false);
             List<(int Result, int[] Ingredients)> before = GetSyntheses(all);
             int[] hardness = ComputeHardness(gameData, before);
             CollectionAssert.AreEqual(hardness, all.Hardness, description);

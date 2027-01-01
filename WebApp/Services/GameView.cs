@@ -17,7 +17,7 @@ namespace WebApp.Services
 
     /// <summary>
     /// A game's data, with what the pages need on top of it: sprites, search, and the locations grouped by region.
-    /// Nothing here touches GameData.SolverIndex, which takes long to build and belongs to the Solver's worker.
+    /// Nothing here touches GameData.SolverIndex, which is megabytes of tables that only the Solver's worker has a use for.
     /// </summary>
     public sealed class GameView
     {

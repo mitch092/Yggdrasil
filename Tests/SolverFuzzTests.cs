@@ -4,15 +4,16 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Yggdrasil.Json;
+using Yggdrasil.Baker.Json;
+using Yggdrasil.Baker.Rules;
 using Yggdrasil.Main;
-using static Yggdrasil.Json.GameJsonUtils;
-using static Yggdrasil.Json.HardToScoutJsonUtils;
-using static Yggdrasil.Json.LocationJsonUtils;
-using static Yggdrasil.Json.LocationProgressionJsonUtils;
-using static Yggdrasil.Json.MonsterJsonUtils;
-using static Yggdrasil.Json.MonsterLocationJsonUtils;
-using static Yggdrasil.Json.MonsterSynthesisJsonUtils;
+using static Yggdrasil.Baker.Json.GameJsonUtils;
+using static Yggdrasil.Baker.Json.HardToScoutJsonUtils;
+using static Yggdrasil.Baker.Json.LocationJsonUtils;
+using static Yggdrasil.Baker.Json.LocationProgressionJsonUtils;
+using static Yggdrasil.Baker.Json.MonsterJsonUtils;
+using static Yggdrasil.Baker.Json.MonsterLocationJsonUtils;
+using static Yggdrasil.Baker.Json.MonsterSynthesisJsonUtils;
 using static Yggdrasil.Main.GameDataUtils;
 using static Yggdrasil.Main.SolverIndexUtils;
 using static Yggdrasil.Main.SolverUtils;
@@ -148,7 +149,7 @@ namespace Tests
                 locationsJson.Add(new LocationJson(level + 1, $"L{level}", $"l{level}"));
                 locationProgressionsJson.Add(new LocationProgression($"L{level}", level + 1));
             }
-            return GameDataUtils.GetGameData(Game.Dqm3, new GameJson(monstersJson, synthesesJson, monsterLocationsJson, locationsJson, locationProgressionsJson, [], [], [], [], [], [], hardToScoutJson));
+            return GameDataBuilder.Build(Game.Dqm3, new GameJson(monstersJson, synthesesJson, monsterLocationsJson, locationsJson, locationProgressionsJson, [], [], [], [], [], [], hardToScoutJson));
         }
 
         /// <summary>
@@ -568,12 +569,19 @@ namespace Tests
         /// - 701, 1421 and 701, 5954: targets that cannot be made, in games where costs double from one Monster to the next. The label search on its own could not prove it:
         ///   the prices of the owned Monsters were so high that a recipe cost more than a cost can hold, which the search rightly did not trust, and it stopped there.
         ///   It now does such a search without prices (LabelSearch.PricesTooHigh).
+        /// - 1200, 1577 and 1200, 5740: a wrong proof. A label search for plans below a goal came to a plan that cost more than the goal, which the prices had let through
+        ///   (the threshold allows for every Monster that the player owns, and the plan took fewer). It dropped that plan without a word and reported that it had left nothing out,
+        ///   which the Solver takes to mean that no plan is shorter than the one it has: 7 actions were proven where the shortest plan has 5 (LabelSearch.Run, where a label of the target is finished).
+        ///   It takes a search that starts below the shortest plan before any search has found that plan, and the narrow label search nearly always has.
+        ///   These two got there in the mode in which the label search takes over from a count search that gave up (ExactSearch.BrokenCounts), two games in 100000.
         /// </summary>
         [TestMethod]
         [DataRow(101, 680)]
         [DataRow(101, 5888)]
         [DataRow(701, 1421)]
         [DataRow(701, 5954)]
+        [DataRow(1200, 1577)]
+        [DataRow(1200, 5740)]
         public void TestSolveFuzzRegressions(int seed, int game)
         {
             FuzzTally tally = RunFuzz(seed, game, 1);
@@ -598,7 +606,7 @@ namespace Tests
             }
             monstersJson.Add(new MonsterJson(1011, 1, 1, null, $"{(FamilyType)1} Family ({(RankType)1})", "family-1-1", null));
             List<MonsterLocationJson> monsterLocationsJson = [new(1, 1, 1, null, null, null, null, false, null)];
-            return GameDataUtils.GetGameData(Game.Dqm3, new GameJson(monstersJson, synthesesJson, monsterLocationsJson, [new(1, "L0", "l0")], [new("L0", 1)], [], [], [], [], [], [], []));
+            return GameDataBuilder.Build(Game.Dqm3, new GameJson(monstersJson, synthesesJson, monsterLocationsJson, [new(1, "L0", "l0")], [new("L0", 1)], [], [], [], [], [], [], []));
         }
 
         /// <summary>
@@ -689,7 +697,7 @@ namespace Tests
             }
             monstersJson.Add(new MonsterJson(1011, 1, 1, null, $"{(FamilyType)1} Family ({(RankType)1})", "family-1-1", null));
             List<MonsterLocationJson> monsterLocationsJson = [new(1, xs[0], 1, null, null, null, null, false, null), new(2, ys[0], 1, null, null, null, null, false, null)];
-            GameData gameData = GameDataUtils.GetGameData(Game.Dqm3, new GameJson(monstersJson, synthesesJson, monsterLocationsJson, [new(1, "L0", "l0")], [new("L0", 1)], [], [], [], [], [], [], []));
+            GameData gameData = GameDataBuilder.Build(Game.Dqm3, new GameJson(monstersJson, synthesesJson, monsterLocationsJson, [new(1, "L0", "l0")], [new("L0", 1)], [], [], [], [], [], [], []));
             Monster[] monsters = gameData.MonsterIdToMonster;
             Monster x = monsters[xs[Depth] - 1];
             Monster y = monsters[ys[Depth] - 1];
@@ -787,7 +795,7 @@ namespace Tests
 
             // A game without a single location has nowhere to get a Monster from.
             List<MonsterJson> monstersJson = [new(1, 1, 1, 1, "M0", "M0", null), new(2, 1, 1, 2, "M1", "M1", null), new(1011, 1, 1, null, $"{(FamilyType)1} Family ({(RankType)1})", "family-1-1", null)];
-            GameData nowhere = GameDataUtils.GetGameData(Game.Dqm3, new GameJson(monstersJson, [new(1, 2, 1, 1, null, null, null, null)], [], [], [], [], [], [], [], [], [], []));
+            GameData nowhere = GameDataBuilder.Build(Game.Dqm3, new GameJson(monstersJson, [new(1, 2, 1, 1, null, null, null, null)], [], [], [], [], [], [], [], [], [], []));
             Solution stuck = SolveWithLimit(nowhere, [], nowhere.MonsterIdToMonster[1], 0, long.MaxValue);
             Assert.IsEmpty(stuck.Actions);
             Assert.IsTrue(stuck.IsShortest);
@@ -830,7 +838,7 @@ namespace Tests
             }
             monstersJson.Add(new MonsterJson(monsterCount + 1000, 1, 1, null, $"{(FamilyType)1} Family ({(RankType)1})", "family-1-1", null));
             List<MonsterLocationJson> monsterLocationsJson = [new(1, 1, 1, null, null, null, null, false, null)];
-            GameData gameData = GameDataUtils.GetGameData(Game.Dqm3, new GameJson(monstersJson, synthesesJson, monsterLocationsJson, [new(1, "L0", "l0")], [new("L0", 1)], [], [], [], [], [], [], []));
+            GameData gameData = GameDataBuilder.Build(Game.Dqm3, new GameJson(monstersJson, synthesesJson, monsterLocationsJson, [new(1, "L0", "l0")], [new("L0", 1)], [], [], [], [], [], [], []));
             x = gameData.MonsterIdToMonster[monsterCount];
             return gameData;
         }

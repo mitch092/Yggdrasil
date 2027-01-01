@@ -155,7 +155,7 @@ namespace Yggdrasil.Main
 
         /// <summary>
         /// True if the step is a hard acquisition: scouting a Monster that is hard to scout, hatching an egg, or obtaining a Monster by special means.
-        /// A plan only has one where its target cannot be made without it (see SolverIndexUtils.CreateSolverIndex). This does not need the SolverIndex, so the web app's pages can ask.
+        /// A plan only has one where its target cannot be made without it (see the Baker's SolverIndexBuilder). This does not need the SolverIndex, so the web app's pages can ask.
         /// </summary>
         public static bool IsHardAcquisition(GameData gameData, PlanStep step)
         {

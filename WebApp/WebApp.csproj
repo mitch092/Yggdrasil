@@ -27,6 +27,7 @@
 
 	<ItemGroup>
 		<ProjectReference Include="..\Yggdrasil\Yggdrasil.csproj" />
+		<ProjectReference Include="..\Yggdrasil.Games\Yggdrasil.Games.csproj" />
 	</ItemGroup>
 
 </Project>

@@ -1,7 +1,9 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
-using Yggdrasil.Json;
+using Yggdrasil.Baker.Json;
+using Yggdrasil.Baker.Rules;
+using Yggdrasil.Games;
 using Yggdrasil.Main;
 using static Yggdrasil.Main.GameDataUtils;
 using static Yggdrasil.Main.PlannerUtils;
@@ -12,13 +14,16 @@ namespace Tests
 {
     /// <summary>
     /// The data files and what is made of them. Most of these are exact counts, per game:
-    /// they are expected to change when the json data or the rules in GameDataUtils and SolverIndexUtils change, and then have to be derived again on purpose.
+    /// they are expected to change when the json data or the rules of the Baker (GameDataBuilder and SolverIndexBuilder) change, and then have to be derived again on purpose.
+    ///
+    /// The games that are tested are the ones that the program has: the code that the Baker wrote when the solution was built (BakedGames).
+    /// TestBakedGamesAreWhatTheRulesMake is what ties that code to the data files and the rules.
     /// </summary>
     [TestClass]
     public sealed class Tests
     {
-        private static readonly Lazy<GameData> s_dqm3 = new(() => GameDataUtils.GetGameData(Game.Dqm3));
-        private static readonly Lazy<GameData> s_dqm4 = new(() => GameDataUtils.GetGameData(Game.Dqm4));
+        private static readonly Lazy<GameData> s_dqm3 = new(() => BakedGames.GetGameData(Game.Dqm3));
+        private static readonly Lazy<GameData> s_dqm4 = new(() => BakedGames.GetGameData(Game.Dqm4));
 
         private static GameData GetData(Game game) => game == Game.Dqm3 ? s_dqm3.Value : s_dqm4.Value;
 
@@ -150,6 +155,141 @@ namespace Tests
             }
         }
 
+        private static void AssertSame<T>(T[] expected, T[] actual, string what)
+            where T : IEquatable<T>
+        {
+            if (!expected.AsSpan().SequenceEqual(actual))
+            {
+                int length = Math.Min(expected.Length, actual.Length);
+                int first = 0;
+                while (first < length && expected[first].Equals(actual[first]))
+                {
+                    first++;
+                }
+                Assert.Fail($"{what}: {expected.Length} values by the rules and {actual.Length} baked, and they differ at {first}"
+                    + (first < length ? $" ({expected[first]} by the rules, {actual[first]} baked)." : "."));
+            }
+        }
+
+        /// <summary>
+        /// A game that the program has is the code that the Baker wrote when the solution was built (Yggdrasil.Games). This makes the same game again, here and now,
+        /// out of the data files and by the rules, and the two have to be the same in everything: the catalog, every array of the SolverIndex (also the ones that
+        /// the index arranges itself), and every table of every progress level.
+        ///
+        /// So what is written down is all there is to a game, the code that writes it loses nothing, and the build has run the Baker that the solution has now.
+        /// </summary>
+        [TestMethod]
+        [DataRow(Game.Dqm3)]
+        [DataRow(Game.Dqm4)]
+        public void TestBakedGamesAreWhatTheRulesMake(Game game)
+        {
+            GameData baked = BakedGames.GetGameData(game);
+            GameData built = GameDataBuilder.Build(game);
+            Assert.AreSame(baked, BakedGames.GetGameData(game));
+            Assert.AreNotSame(baked, built);
+            Assert.AreEqual(game, baked.Game);
+
+            // The catalog. Records are compared by what they hold, lists inside records one by one.
+            CollectionAssert.AreEqual(built.MonsterIdToMonster, baked.MonsterIdToMonster);
+            CollectionAssert.AreEqual(built.Locations, baked.Locations);
+            CollectionAssert.AreEqual(built.MonsterIdToEggSource, baked.MonsterIdToEggSource);
+            AssertSame(built.MonsterIdToIsHardToScout, baked.MonsterIdToIsHardToScout, "hard to scout");
+            CollectionAssert.AreEqual(built.MonsterNameToMonster.OrderBy(entry => entry.Key, StringComparer.Ordinal).ToList(), baked.MonsterNameToMonster.OrderBy(entry => entry.Key, StringComparer.Ordinal).ToList());
+
+            Assert.HasCount(built.ConditionAxes.Length, baked.ConditionAxes);
+            for (int axisId = 0; axisId < built.ConditionAxes.Length; axisId++)
+            {
+                Assert.AreEqual(built.ConditionAxes[axisId].Name, baked.ConditionAxes[axisId].Name);
+                Assert.AreEqual(built.ConditionAxes[axisId].Unremarkable, baked.ConditionAxes[axisId].Unremarkable);
+                CollectionAssert.AreEqual(built.ConditionAxes[axisId].Values.ToList(), baked.ConditionAxes[axisId].Values.ToList());
+            }
+
+            Assert.HasCount(built.MonsterIdToScoutSpots.Length, baked.MonsterIdToScoutSpots);
+            int spots = 0;
+            for (int monsterId = 0; monsterId < built.MonsterIdToScoutSpots.Length; monsterId++)
+            {
+                ScoutSpot[] builtSpots = built.MonsterIdToScoutSpots[monsterId];
+                ScoutSpot[] bakedSpots = baked.MonsterIdToScoutSpots[monsterId];
+                Assert.HasCount(builtSpots.Length, bakedSpots, built.MonsterIdToMonster[monsterId].Name);
+                for (int i = 0; i < builtSpots.Length; i++)
+                {
+                    Assert.AreEqual(builtSpots[i].Location, bakedSpots[i].Location);
+                    // A location of a spot is one of the game's, not a copy of it.
+                    Assert.AreSame(baked.Locations[bakedSpots[i].Location.ProgressLevel], bakedSpots[i].Location);
+                    Assert.AreEqual(builtSpots[i].IsMiniBoss, bakedSpots[i].IsMiniBoss);
+                    Assert.AreEqual(builtSpots[i].Chance, bakedSpots[i].Chance);
+                    CollectionAssert.AreEqual(builtSpots[i].ConditionMasks.ToList(), bakedSpots[i].ConditionMasks.ToList());
+                    spots++;
+                }
+            }
+            Assert.IsGreaterThan(200, spots);
+
+            Assert.HasCount(built.Recipes.Length, baked.Recipes);
+            for (int recipeId = 0; recipeId < built.Recipes.Length; recipeId++)
+            {
+                Recipe builtRecipe = built.Recipes[recipeId];
+                Recipe bakedRecipe = baked.Recipes[recipeId];
+                Assert.AreEqual(builtRecipe.ID, bakedRecipe.ID);
+                Assert.AreEqual(builtRecipe.Result, bakedRecipe.Result);
+                Assert.AreSame(baked.MonsterIdToMonster[bakedRecipe.Result.ID], bakedRecipe.Result);
+                Assert.AreEqual(builtRecipe.MinPlusTotal, bakedRecipe.MinPlusTotal);
+                CollectionAssert.AreEqual(builtRecipe.Ingredients.ToList(), bakedRecipe.Ingredients.ToList());
+            }
+            for (int monsterId = 0; monsterId < built.MonsterIdToMonster.Length; monsterId++)
+            {
+                CollectionAssert.AreEqual(built.ResultMonsterIdToRecipes[monsterId].Select(recipe => recipe.ID).ToList(), baked.ResultMonsterIdToRecipes[monsterId].Select(recipe => recipe.ID).ToList());
+                CollectionAssert.AreEqual(built.SpecialIngredientMonsterIdToRecipes[monsterId].Select(recipe => recipe.ID).ToList(), baked.SpecialIngredientMonsterIdToRecipes[monsterId].Select(recipe => recipe.ID).ToList());
+            }
+
+            // The SolverIndex: every array of it.
+            SolverIndex builtIndex = built.SolverIndex;
+            SolverIndex bakedIndex = baked.SolverIndex;
+            Assert.AreEqual(builtIndex.MonsterCount, bakedIndex.MonsterCount);
+            AssertSame(builtIndex.SynthResults, bakedIndex.SynthResults, "SynthResults");
+            AssertSame(builtIndex.SynthIngredientStarts, bakedIndex.SynthIngredientStarts, "SynthIngredientStarts");
+            AssertSame(builtIndex.SynthIngredients, bakedIndex.SynthIngredients, "SynthIngredients");
+            AssertSame(builtIndex.SynthSpecialFlags, bakedIndex.SynthSpecialFlags, "SynthSpecialFlags");
+            AssertSame(builtIndex.UsedInStarts, bakedIndex.UsedInStarts, "UsedInStarts");
+            AssertSame(builtIndex.UsedIn, bakedIndex.UsedIn, "UsedIn");
+            AssertSame(builtIndex.UsedInGroupStarts, bakedIndex.UsedInGroupStarts, "UsedInGroupStarts");
+            AssertSame(builtIndex.UsedInGroupResults, bakedIndex.UsedInGroupResults, "UsedInGroupResults");
+            AssertSame(builtIndex.UsedInGroupEnds, bakedIndex.UsedInGroupEnds, "UsedInGroupEnds");
+            AssertSame(builtIndex.ProducedByStarts, bakedIndex.ProducedByStarts, "ProducedByStarts");
+            AssertSame(builtIndex.ProducedBy, bakedIndex.ProducedBy, "ProducedBy");
+            AssertSame(builtIndex.IsHardToScout, bakedIndex.IsHardToScout, "IsHardToScout");
+            AssertSame(builtIndex.Hardness, bakedIndex.Hardness, "Hardness");
+            CollectionAssert.AreEqual(builtIndex.SynthMinPlusTotals.OrderBy(entry => entry.Key).ToList(), bakedIndex.SynthMinPlusTotals.OrderBy(entry => entry.Key).ToList());
+            // The index uses the game's own table of what is hard to scout, as the rules do.
+            Assert.AreSame(baked.MonsterIdToIsHardToScout, bakedIndex.IsHardToScout);
+
+            // The tables of every progress level.
+            Assert.HasCount(builtIndex.AcquireKinds.Length, bakedIndex.AcquireKinds);
+            Assert.AreEqual(builtIndex.ScratchCosts.Length, bakedIndex.ScratchCosts.Length);
+            Assert.AreEqual(builtIndex.ScratchSynths.Length, bakedIndex.ScratchSynths.Length);
+            for (int level = 0; level < builtIndex.AcquireKinds.Length; level++)
+            {
+                AssertSame(builtIndex.AcquireKinds[level], bakedIndex.AcquireKinds[level], $"AcquireKinds of level {level}");
+                AssertSame(builtIndex.ScratchCosts[level], bakedIndex.ScratchCosts[level], $"ScratchCosts of level {level}");
+                AssertSame(builtIndex.ScratchSynths[level], bakedIndex.ScratchSynths[level], $"ScratchSynths of level {level}");
+                AssertSame(builtIndex.GetPartnerLimits(level), bakedIndex.GetPartnerLimits(level), $"partner limits of level {level}");
+            }
+        }
+
+        /// <summary>
+        /// Every game that there is has its data in the program.
+        /// </summary>
+        [TestMethod]
+        public void TestEveryGameIsBaked()
+        {
+            Assert.IsNotEmpty(GameUtils.AllGames);
+            CollectionAssert.AreEquivalent(Enum.GetValues<Game>(), GameUtils.AllGames);
+            foreach (Game game in GameUtils.AllGames)
+            {
+                Assert.AreEqual(game, BakedGames.GetGameData(game).Game);
+            }
+            Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => BakedGames.GetGameData((Game)99));
+        }
+
         /// <summary>
         /// How many Monsters can be acquired in each way once everything is unlocked, and how many can be scouted in the very first location.
         /// </summary>
@@ -211,7 +351,7 @@ namespace Tests
         }
 
         /// <summary>
-        /// The Syntheses that take hard Monsters without needing to are dropped when the SolverIndex is made (SolverIndexUtils.CreateSolverIndex), and that is all there is to keeping hard Monsters
+        /// The Syntheses that take hard Monsters without needing to are dropped when the SolverIndex is made (SolverIndexBuilder.Build), and that is all there is to keeping hard Monsters
         /// out of plans: the Solver looks for the shortest plan in what is left. This is the check that dropping them is enough, and that nothing is lost by it. Per game:
         /// - What is left is what the rule says: per result, the Syntheses whose ingredients are the least hard together. No Monster is harder to make than it was.
         /// - What the player asked for: a Synthesis only has a hard ingredient if every Synthesis of its result has one. In the data of the games, those are all Syntheses that make

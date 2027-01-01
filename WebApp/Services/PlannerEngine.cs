@@ -179,8 +179,8 @@ namespace WebApp.Services
     /// </summary>
     /// <param name="UsesWorker">False if the Solver runs in the page because its worker could not be started.</param>
     /// <param name="WorkerError">Why the worker could not be started.</param>
-    /// <param name="PrepareMs">How long the Solver took to get ready the last time it had something to build, including starting the worker.</param>
-    /// <param name="BuildMs">The part of that which was building the Solver's tables.</param>
+    /// <param name="PrepareMs">How long the Solver took to get ready the last time it had a game to put together, including starting the worker.</param>
+    /// <param name="BuildMs">The part of that which was putting the game together: its tables are constants of the program (Yggdrasil.Games), so this is copying and arranging them.</param>
     /// <param name="LastSolveMs">How long the last answer took.</param>
     /// <param name="Restarts">How often a running search was ended because the player changed something.</param>
     public sealed record EngineDiagnostics(bool UsesWorker, string? WorkerError, int? PrepareMs, int? BuildMs, int? LastSolveMs, int Restarts);

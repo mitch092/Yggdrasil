@@ -1,6 +1,6 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
+using Yggdrasil.Games;
 using Yggdrasil.Main;
 using static Yggdrasil.Main.GameDataUtils;
 using static Yggdrasil.Main.PlannerUtils;
@@ -9,21 +9,13 @@ namespace WebApp.Services
 {
     /// <summary>
     /// Runs the Solver for whoever hosts it: the web worker (through SolverExports), or the page itself when no worker can be started.
-    /// It keeps the GameData of each game that it has been asked about, because building one takes far longer than a typical request.
     /// </summary>
     public static class SolverHost
     {
-        private static readonly Dictionary<Game, GameData> s_games = [];
-
-        public static GameData GetGameData(Game game)
-        {
-            if (!s_games.TryGetValue(game, out GameData? gameData))
-            {
-                gameData = GameDataUtils.GetGameData(game);
-                s_games[game] = gameData;
-            }
-            return gameData;
-        }
+        /// <summary>
+        /// The data of a game, which is part of the program: it was made when the program was built (Yggdrasil.Games), and is the same object every time.
+        /// </summary>
+        public static GameData GetGameData(Game game) => BakedGames.GetGameData(game);
 
         public static string Plan(string requestJson)
         {
@@ -31,6 +23,10 @@ namespace WebApp.Services
             return ToJson(PlannerUtils.Plan(GetGameData(request.Game), request));
         }
 
+        /// <summary>
+        /// Has the Solver put together what it needs for a game and a progress level before the first request comes, and returns how many milliseconds that took.
+        /// Nothing is worked out for it: the game is constants of the program, and this is where the SolverIndex copies and arranges its share of them.
+        /// </summary>
         public static int Prepare(int game, int progressLevel)
         {
             Stopwatch watch = Stopwatch.StartNew();

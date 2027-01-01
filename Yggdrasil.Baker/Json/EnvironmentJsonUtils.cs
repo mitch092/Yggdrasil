@@ -1,7 +1,7 @@
 using System.Collections.Generic;
 using Yggdrasil.Main;
 
-namespace Yggdrasil.Json
+namespace Yggdrasil.Baker.Json
 {
     public static class EnvironmentJsonUtils
     {

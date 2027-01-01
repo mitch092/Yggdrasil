@@ -156,7 +156,7 @@
     };
 
     /// <summary>
-    /// Why the plan has a hard acquisition in it at all: the Monster that it goes into has no recipe without a hard Monster, or the Solver would not know this one (see SolverIndexUtils.CreateSolverIndex).
+    /// Why the plan has a hard acquisition in it at all: the Monster that it goes into has no recipe without a hard Monster, or the Solver would not know this one (see the Baker's SolverIndexBuilder).
     /// </summary>
     private string HardNote => Step.Kind == StepKind.Scout
         ? "Hard to scout. It is in the plan because what it goes into cannot be made without a monster that is hard to get."

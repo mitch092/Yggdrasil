@@ -4,10 +4,10 @@
 //     dotnet run tools/UpdateGameData.cs -- ../Databases
 //
 // For both games it copies
-//   - the raw json tables that the library reads, into Yggdrasil/Data/Dqm3/raw and Yggdrasil/Data/Dqm4/raw;
+//   - the raw json tables that the Baker reads, into Yggdrasil.Baker/Data/Dqm3/raw and Yggdrasil.Baker/Data/Dqm4/raw;
 //   - the portrait of every monster in Monster.json, into WebApp/wwwroot/sprites/dqm3 and dqm4 (and removes the portraits of monsters that are gone);
 //   - the family icons, into WebApp/wwwroot/icons.
-// It does not touch the hand-maintained tables in Yggdrasil/Data/*/reference, nor the egg pictures (those were cut out of their black background by hand).
+// It does not touch the hand-maintained tables in Yggdrasil.Baker/Data/*/reference, nor the egg pictures (those were cut out of their black background by hand).
 //
 // Afterwards, run "dotnet test". The tests assert exact counts of monsters, recipes, locations and so on, and regression totals of the solver,
 // so they fail when the data has changed: check that the new numbers make sense, then update them. TestLocationProgressionNamesExist fails
@@ -55,7 +55,7 @@ if (absent.Length > 0)
 foreach ((string folder, string name, string[] tables) in games)
 {
     string tablesFrom = Path.Combine(source, folder, "data", "json", "raw");
-    string tablesTo = Path.Combine(repo, "Yggdrasil", "Data", name, "raw");
+    string tablesTo = Path.Combine(repo, "Yggdrasil.Baker", "Data", name, "raw");
     foreach (string table in tables)
     {
         File.Copy(Path.Combine(tablesFrom, table + ".json"), Path.Combine(tablesTo, table + ".json"), overwrite: true);

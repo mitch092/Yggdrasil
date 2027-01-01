@@ -3,7 +3,7 @@ using System;
 namespace Yggdrasil.Main
 {
     /// <summary>
-    /// The games that there is data for. Each one has its own folder under Data, and its own GameData.
+    /// The games that there is data for. Each one has its own folder of data files in Yggdrasil.Baker, and its own GameData in Yggdrasil.Games.
     /// </summary>
     public enum Game
     {
@@ -24,16 +24,6 @@ namespace Yggdrasil.Main
         /// Every game, in release order.
         /// </summary>
         public static Game[] AllGames { get; } = [Game.Dqm3, Game.Dqm4];
-
-        /// <summary>
-        /// The name of the game's folder under Data, which is also part of the name of its embedded resources.
-        /// </summary>
-        public static string GetDataFolder(Game game) => game switch
-        {
-            Game.Dqm3 => "Dqm3",
-            Game.Dqm4 => "Dqm4",
-            _ => throw new ArgumentOutOfRangeException(nameof(game), game, "There is no data for this game."),
-        };
 
         /// <summary>
         /// The short name that players use for the game.
