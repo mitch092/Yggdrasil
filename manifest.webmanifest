@@ -1,0 +1,14 @@
+{
+  "name": "Yggdrasil – synthesis planner",
+  "short_name": "Yggdrasil",
+  "description": "Synthesis planner for Dragon Quest Monsters: The Dark Prince and The Withered World.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0f9d75",
+  "theme_color": "#0f9d75",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
